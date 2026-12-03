@@ -138,3 +138,6 @@ productivity.tex
 
 # org-queue runtime state: plan history, apply log, rejections
 .data/
+
+# tmuxel runtime cache (tmuxel-cache-directory)
+tmuxel/

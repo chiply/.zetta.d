@@ -3744,7 +3744,7 @@
          (:source "elpaca-menu-lock-file" :package "tmuxel" :id tmuxel
                   :host github :repo "chiply/tmuxel" :type git
                   :protocol https :inherit t :depth treeless :ref
-                  "abfe7686f7f9661a1d8484c54674270f319f4055"))
+                  "a5fc4587d3f36a338a8fb31a917a286c55babd60"))
  (touchtype :source "elpaca-menu-lock-file" :recipe
             (:source "elpaca-menu-lock-file" :package "touchtype" :id
                      touchtype :host github :repo "chiply/touchtype"

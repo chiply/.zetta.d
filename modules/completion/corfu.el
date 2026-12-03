@@ -43,9 +43,22 @@
   (keymap-set corfu-map "M-m" #'corfu-move-to-minibuffer)
   (add-to-list 'corfu-continue-commands #'corfu-move-to-minibuffer)
 
+  ;; Never in a minibuffer Vertico drives: there `corfu-mode' turns
+  ;; corfu-prescient on, which swaps Vertico's completion styles for
+  ;; its own `(prescient basic)' -- no orderless, so "," and "@" stop
+  ;; working.  Any buffer-local capf triggers it; HyWiki adds one to
+  ;; every minibuffer.  Corfu stays on in M-: and other non-Vertico
+  ;; minibuffers with a local capf.
+  (defun zetta-corfu-minibuffer-p ()
+    "Return non-nil when Corfu should run in this minibuffer."
+    (and (local-variable-p 'completion-at-point-functions)
+         (not (bound-and-true-p vertico--input))
+         (not (eq (current-local-map) read-passwd-map))))
+  (setq global-corfu-minibuffer #'zetta-corfu-minibuffer-p)
+
   (defun corfu-enable-in-minibuffer ()
     "Enable Corfu in the minibuffer."
-    (when (local-variable-p 'completion-at-point-functions)
+    (when (zetta-corfu-minibuffer-p)
       ;; (setq-local corfu-auto nil) ;; Enable/disable auto completion
       (setq-local corfu-echo-delay nil ;; Disable automatic echo and popup
                   corfu-popupinfo-delay nil)

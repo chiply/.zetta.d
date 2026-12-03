@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.11](https://github.com/chiply/.zetta.d/compare/v0.2.10...v0.2.11) (2026-12-03)
+
+
+### Features
+
+* **term:** tmuxel module, installed from chiply/tmuxel pinned in elpaca-lock.el: tmux sessions and windows from Emacs under , T, tmux windows in C-x b, and a tmux entry in the project-switch menu; the tmuxel/ runtime cache in user-emacs-directory is ignored ([6c8614b](https://github.com/chiply/.zetta.d/commit/6c8614b89a9c4a72f644fb8b0f472da1febda454))
+* **term:** tmuxel, tmux sessions and windows from Emacs ([#156](https://github.com/chiply/.zetta.d/issues/156)) ([6c8614b](https://github.com/chiply/.zetta.d/commit/6c8614b89a9c4a72f644fb8b0f472da1febda454))
+
 ## [0.2.10](https://github.com/chiply/.zetta.d/compare/v0.2.9...v0.2.10) (2026-10-24)
 
 

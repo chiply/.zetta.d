@@ -53,7 +53,11 @@
   ;; used, it's more difficult to match patterns that contain
   ;; spaces. "," is safe as it is rarely if ever used in search
   ;; strings
-  (setq orderless-component-separator ",")
+  ;; Spaces around the comma belong to the separator: "foo, @bar" is
+  ;; "foo" and "@bar", not "foo" and " @bar" (which would match the
+  ;; candidate for a literal " @bar" and empty the list).  Spaces
+  ;; inside a component still match literally.
+  (setq orderless-component-separator " *, *")
   ;; orderless config
   (setq orderless-matching-styles '(orderless-regexp)
         ;; annotation-if-at must precede flex-if-twiddle: with suffix

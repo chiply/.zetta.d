@@ -63,15 +63,33 @@
   (font-lock-add-keywords nil '((hywiki-aka--match 0 hywiki-word-face prepend)))
   (font-lock-flush))
 
+;; EPUBs (nov-mode) keep their own styling, so font-lock would wipe it, and
+;; HyRolo results run without font-lock; use overlays in both.  Face is a list so HyWiki's cleanup, which matches the bare
+;; face symbol, leaves these overlays alone.
+(defun hywiki-aka-overlay ()
+  "Highlight aliases in this buffer with overlays."
+  (remove-overlays nil nil 'hywiki-aka t)
+  (when hywiki-aka--regexp
+    (save-excursion
+      (goto-char (point-min))
+      (let ((case-fold-search t))
+        (while (re-search-forward hywiki-aka--regexp nil t)
+          (let ((ov (make-overlay (match-beginning 0) (match-end 0))))
+            (overlay-put ov 'hywiki-aka t)
+            (overlay-put ov 'face (list hywiki-word-face))))))))
+
 (defun hywiki-aka-refresh (&rest _)
-  "Re-read every page's aliases and re-highlight Org and text buffers."
+  "Re-read every page's aliases and re-highlight every buffer that shows them."
   (setq hywiki-aka--regexp (when-let* ((alist (hywiki-aka-alist))) (hywiki-aka-regexp alist)))
   (dolist (buf (buffer-list))
     (with-current-buffer buf
-      (when (derived-mode-p 'org-mode 'text-mode) (hywiki-aka-fontify)))))
+      (cond ((derived-mode-p 'org-mode 'text-mode) (hywiki-aka-fontify))
+            ((derived-mode-p 'nov-mode 'hyrolo-mode) (hywiki-aka-overlay))))))
 
 (hkey-set-key (kbd "s-H") #'hywiki-aka-action-key)
 (add-hook 'text-mode-hook #'hywiki-aka-fontify)    ; Org derives from text-mode
+(add-hook 'nov-post-html-render-hook #'hywiki-aka-overlay) ; each EPUB chapter
+(add-hook 'hyrolo-display-hook #'hywiki-aka-overlay)        ; each rolo search
 (add-hook 'after-save-hook #'hywiki-aka-refresh)   ; e.g. a page's * Aliases changed
 (hywiki-aka-refresh)
 ;;; hywiki-aka.el ends here

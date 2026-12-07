@@ -575,10 +575,30 @@ Around advice for `hywiki-make-referent-hasht'."
   ;; directory, consult hands back names relative to it and HyRolo looks
   ;; for them in the wrong place.
   (setopt hyrolo-file-list '("~/.rolo.org" "~/canon/org/"))
+  ;; WikiWords in EPUBs and HyRolo results too: both are special modes,
+  ;; which HyWiki skips unless listed, and both redraw their whole buffer
+  ;; (per EPUB chapter, per rolo search), so re-highlight after each redraw.
+  (dolist (mode '(nov-mode hyrolo-mode))
+    (add-to-list 'hypb:include-major-modes mode))
+  (add-hook 'nov-post-html-render-hook #'hywiki-maybe-highlight-references)
+  (add-hook 'hyrolo-display-hook #'hywiki-maybe-highlight-references)
+  (add-hook 'hyrolo-display-hook #'zetta-hyrolo-style)
   (add-hook 'hywiki-display-referent-hook #'zetta-hywiki-insert-title)
   ;; Aliases for HyWiki pages.  Kept in a subdirectory so the module loader
   ;; does not load it at startup, before Hyperbole is on the `load-path'.
   (load (expand-file-name "modules/app/emacsconf/hywiki-aka" user-emacs-directory)))
+
+(defun zetta-hyrolo-style ()
+  "Dim HyRolo's file banners and colour entry headings in its results.
+Headings are Org/outline stars or Markdown hashes followed by a space, so
+this works whichever rolo format a match came from.  Faces are appended
+text properties, so HyRolo's match highlight and WikiWord colours win."
+  (with-silent-modifications
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "^\\(?:\\(===.*\\|@loc> .*\\)\\|[*#]+[ \t].*\\)$" nil t)
+        (add-face-text-property (match-beginning 0) (match-end 0)
+                                (if (match-beginning 1) 'shadow 'outline-1) t)))))
 
 (defun zetta-hywiki-insert-title ()
   "Give a new, empty HyWiki page an Org `#+title:' of its WikiWord.

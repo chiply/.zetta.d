@@ -569,7 +569,12 @@ Around advice for `hywiki-make-referent-hasht'."
   ;;   keeps its stock behaviour.
   (hywiki-mode :all)
   (hkey-set-key (kbd "s-H") #'hkey-either)
-  
+  ;; HyRolo over the Sherlock Holmes canon (one Org file per story, one
+  ;; heading per paragraph).  `setopt', not `setq': the setter precomputes
+  ;; the expanded file list.  Keep two or more entries -- with a lone
+  ;; directory, consult hands back names relative to it and HyRolo looks
+  ;; for them in the wrong place.
+  (setopt hyrolo-file-list '("~/.rolo.org" "~/canon/org/"))
   (add-hook 'hywiki-display-referent-hook #'zetta-hywiki-insert-title)
   ;; Aliases for HyWiki pages.  Kept in a subdirectory so the module loader
   ;; does not load it at startup, before Hyperbole is on the `load-path'.

@@ -295,6 +295,12 @@ read the masked recipe and check out a branch tip instead of the pin
 ;; Set `zetta-use-lockfile' to nil in ~/.zetta.el to use latest versions.
 (setq elpaca-lock-file (expand-file-name "elpaca-lock.el" user-emacs-directory))
 
+(defvar zetta-unpinned-packages '(tmuxel)
+  "Packages left out of elpaca-lock.el, so they track their branch.
+Own packages under active development: a pin had to be bumped after
+every push.  A fresh install clones the branch tip; `elpaca-update'
+moves an existing one.  `zetta freeze' skips them.")
+
 ;; use-package is built-in in Emacs 29+, but we configure it after elpaca-use-package is ready
 (setq use-package-always-ensure t)
 ;; nil: `t' wrapped every :init and :config of all 311 blocks in `run-hooks'

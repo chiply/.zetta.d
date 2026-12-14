@@ -132,8 +132,8 @@ Cached against the modification time of the HEAD file."
               (cons mtime
                     (with-temp-buffer
                       (insert-file-contents head nil 0 512)
-                      (cond ((looking-at "ref: refs/heads/\\(.*\\) ) (match-string 1))
-                            ((looking-at "ref: \\(.*\\) ) (match-string 1))
+                      (cond ((looking-at "ref: refs/heads/\\(.*\\)") (match-string 1))
+                            ((looking-at "ref: \\(.*\\)") (match-string 1))
                             ((looking-at "\\([0-9a-f]\\{7\\}\\)") (match-string 1)))))
               zetta--git-branch-cache))))))
 

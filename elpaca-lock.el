@@ -1950,8 +1950,8 @@
                       :source "elpaca-menu-lock-file" :id hyperbole
                       :type git :protocol https :inherit t :depth
                       treeless :ref
-                      "5b9b72c29fb4095310cbd8f519bd4ea69a9ebbc3" :host
-                      github :repo "rswgnu/hyperbole" :branch "rsw"))
+                      "7f0a0ab62e4d0f651fc2ef05708150a03ccc9111" :host
+                      github :repo "rswgnu/hyperbole" :branch "master"))
  (iedit :source "elpaca-menu-lock-file" :recipe
         (:package "iedit" :repo "victorhge/iedit" :fetcher github
                   :files
@@ -3740,11 +3740,6 @@
                   :source "elpaca-menu-lock-file" :id tokei :type git
                   :protocol https :inherit t :depth treeless :ref
                   "abfef55c00b49bccd97484d11fab93c6ffce7560"))
- (tmuxel :source "elpaca-menu-lock-file" :recipe
-         (:source "elpaca-menu-lock-file" :package "tmuxel" :id tmuxel
-                  :host github :repo "chiply/tmuxel" :type git
-                  :protocol https :inherit t :depth treeless :ref
-                  "5eab2351fa2525bd212fa1d20fc6399cff824e7a"))
  (touchtype :source "elpaca-menu-lock-file" :recipe
             (:source "elpaca-menu-lock-file" :package "touchtype" :id
                      touchtype :host github :repo "chiply/touchtype"

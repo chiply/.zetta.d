@@ -326,7 +326,7 @@ cmd_freeze() {
     "$EMACS" --init-directory="$ZETTA_DIR" --batch \
         -l "$ZETTA_DIR/init.el" \
         --eval "(elpaca-wait)" \
-        --eval "(setq elpaca-lock-file-functions (list (lambda (_e) t)))" \
+        --eval "(setq elpaca-lock-file-functions (list (lambda (e) (not (memq (elpaca<-id e) zetta-unpinned-packages)))))" \
         --eval "(elpaca-write-lock-file \"$LOCK_FILE\")" \
         --eval "(message \"Lock file written to %s\" \"$LOCK_FILE\")" \
         2>&1 | while IFS= read -r line; do
@@ -880,7 +880,8 @@ cmd_ci_test() {
                                  (with-temp-buffer
                                    (insert-file-contents lock)
                                    (mapcar #'car (read (current-buffer))))))
-                       (missing (cl-remove-if (lambda (id) (memq id locked))
+                       (missing (cl-remove-if (lambda (id) (or (memq id locked)
+                                                               (memq id zetta-unpinned-packages)))
                                               (mapcar #'car (elpaca--queued)))))
                   (when missing
                     (message \"LOCK-MISSING %d queued packages have no elpaca-lock.el entry: %s\"

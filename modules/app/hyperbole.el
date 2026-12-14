@@ -545,147 +545,107 @@ Around advice for `hywiki-make-referent-hasht'."
     (prog1 (apply orig args)
       (when (and version (not (equal hyperb:version version)))
         (setq hyperb:version version)))))
-(advice-add 'hywiki-make-referent-hasht :around #'zetta-hywiki-keep-hyperb-version)
+;; Disabled for the EmacsConf 2026 stock setup; see disabled/hyperbole-zetta.el.
+;; (advice-add 'hywiki-make-referent-hasht :around #'zetta-hywiki-keep-hyperb-version)
 
-;; Official GitHub mirror -- git.savannah.gnu.org is slow and
-;; intermittently times out on CI runners (cold-run clone flake, PR
-;; #114's 29.4 job, 2026-07-23).  A true mirror shares commit SHAs, so
-;; the lockfile pin holds; verified the pinned f076ff8 present on the
-;; mirror 2026-07-23.
+;; STOCK SETUP for EmacsConf 2026 (switched 2026-12-06).  The customized
+;; block -- s-H Action Key, C-h H menu, ~/kb/wiki, single-letter WikiWords,
+;; HyRolo over the kb, the advice -- is saved verbatim in
+;; modules/app/disabled/hyperbole-zetta.el.  Restore it after the talk.
 ;;
-;; `:branch "rsw"' is the maintainer's development branch, which runs
-;; ahead of master (rsw 9.2.0 vs master 9.1.0 on 2026-09-27; the old pin
-;; f076ff8 was 9.0.2pre).  It does NOT move the install by itself: elpaca's
-;; checkout step lets the lockfile's :ref override :branch (its log
-;; says ":ref ... overriding :branch"), so bumping Hyperbole means
-;; moving the hyperbole :ref in elpaca-lock.el to the rsw tip and
-;; rebuilding -- `:branch' only makes a fresh clone fetch that branch.
+;; Tracks `master', which is ahead of the maintainer's `rsw' branch as of
+;; 2026-12-06 (master 9.3.3 vs rsw 9.3.1).  The lockfile :ref still decides
+;; what gets installed; bump it in elpaca-lock.el to upgrade.
 (use-package hyperbole
-  :ensure (hyperbole :host github :repo "rswgnu/hyperbole")
+  :ensure (hyperbole :host github :repo "rswgnu/hyperbole" :branch "master")
   :defer 1
-  :init
-  ;; Keep Hyperbole's default key initialization; we relocate two keys below.
-  (setq hkey-init t)
   :config
   (hyperbole-mode 1)
-
-  ;;(setq hsys-org-enable-smart-keys t)
-
-  ;; --- HyWiki: highlight/buttonize WikiWords (pages live in ~/hywiki/) ---
-  ;; `hyperbole-mode' alone does NOT highlight WikiWords; the global
-  ;; `hywiki-mode' does.  `hywiki-directory' defaults to ~/hywiki/, which is
-  ;; where the generated chiply.dev WikiWord pages live.  Follow a WikiWord
-  ;; with the Action Key {s-H} (relocated from {M-RET} below).
-  ;;(require 'hywiki)
-  (setq hywiki-directory (zetta-kb-file "wiki"))
-  (hywiki-mode 1)
-
-  (add-to-list 'brushup-styles
-               '(set-face-attribute 'hywiki--word-face nil
-                                   :foreground "goldenrod3"
-                                   ))
-
-
-  ;; Make sure following a WikiWord always lands in a real page file on disk,
-  ;; titled with the WikiWord, even if HyWiki's referent hash and the pages on
-  ;; disk have drifted apart (see `zetta-hywiki-ensure-page-file').
-  (advice-add 'hywiki-display-page :before #'zetta-hywiki-ensure-page-file)
-
-  ;; Debounce the whole-frame WikiWord re-highlight: one idle-time pass
-  ;; instead of a sit-for flash per trigger (see
-  ;; `zetta-hywiki-debounce-frame-rehighlight').
-  (advice-add 'hywiki-maybe-highlight-wikiwords-in-frame :around
-              #'zetta-hywiki-debounce-frame-rehighlight)
-
-  ;; The buffer-(de)highlight paths force a redisplay per buffer the same
-  ;; way (sit-for 0, "display before font-locking") -- a flash on buffer
-  ;; switches/opens and referent-table updates.  Same cure: run them with
-  ;; sit-for neutralized; normal redisplay paints the results anyway.
-  (defun zetta-hywiki-quiet-sit-for (orig &rest args)
-    "Run ORIG with `sit-for' neutralized to suppress forced redisplays."
-    (cl-letf (((symbol-function 'sit-for) #'ignore))
-      (apply orig args)))
-  (advice-add 'hywiki-word-highlight-in-buffers :around
-              #'zetta-hywiki-quiet-sit-for)
-  (advice-add 'hywiki-word-dehighlight-in-buffers :around
-              #'zetta-hywiki-quiet-sit-for)
-
-  ;; Keep zsh's `no matches found' glob error out of HyWiki completion
-  ;; candidates (see `zetta-hywiki-completion-posix-shell').
-  (advice-add 'hywiki-completion-at-point :around
-              #'zetta-hywiki-completion-posix-shell)
-
-  ;; --- HyWiki: allow single-letter WikiWords (e.g. C, R, D) ---
-  ;; `hywiki-word-regexp' matches a capital followed by one-or-more letters
-  ;; (`[[:upper:]][[:alpha:]]+'), so a lone capital like `C' is never recognized
-  ;; as a WikiWord.  Relax the `+' to `*' so a single capital qualifies.  Since
-  ;; `hywiki-word-regexp' is a `defconst' that the suffix/exact/buttonize regexps
-  ;; are `concat'-ed from at load time, rebuild those from the new base value, and
-  ;; drop the cached `hywiki--any-wikiword-regexp-list' so it regenerates.
-  ;; Tradeoff: every standalone capital (I, A, ...) becomes a WikiWord *candidate*
-  ;; for the Action Key and buttonize-as-you-type; persistent highlighting still
-  ;; only fires for capitals that have a real page in `hywiki-directory'.
-  ;; `hywiki-file-extension' is 9.2.0's name for the page suffix (".org");
-  ;; it was `hywiki-file-suffix' up to the 9.0.2pre pin, and the void
-  ;; variable aborted this whole :config on the 2026-09-27 upgrade.
-  (setq hywiki-word-regexp
-        (format "\\<\\([[:upper:]][[:alpha:]]*\\)\\>\\(?:%s\\)?"
-                (regexp-quote hywiki-file-extension))
-        hywiki-word-with-optional-suffix-regexp
-        (concat hywiki-word-regexp hywiki-word-section-regexp "??"
-                hywiki-word-line-and-column-numbers-regexp "?")
-        hywiki-word-with-optional-suffix-exact-regexp
-        (concat "\\`" hywiki-word-regexp "\\(#[^][#\n\r\f]+\\)??"
-                hywiki-word-line-and-column-numbers-regexp "?\\'")
-        hywiki--word-and-buttonize-character-regexp
-        (concat "\\(" hywiki-word-with-optional-suffix-regexp "\\)"
-                hywiki--buttonize-character-regexp)
-        hywiki--any-wikiword-regexp-list nil)
-
-  ;; --- Relocate the minibuffer menu: {C-h h} -> {C-h H} ---
-  ;; Hyperbole binds `hyperbole' to {C-h h} globally; undo that and rebind.
-  (when (eq (lookup-key (current-global-map) (kbd "C-h h")) 'hyperbole)
-    (global-set-key (kbd "C-h h") #'view-hello-file))
-  (global-set-key (kbd "C-h H") #'hyperbole)
-
-  ;; --- Relocate the keyboard Action/Assist Key: {M-RET} -> {s-H} ---
-  ;; Free the default M-RET variants from `hyperbole-mode-map' (so org-mode's
-  ;; M-RET is no longer shadowed), then bind the Action Key on s-H via the
-  ;; supported `hkey-set-key' helper.  Assist Key = {C-u s-H}.
-  (dolist (k '("M-RET" "M-<return>" "ESC RET" "ESC <return>"))
-    (define-key hyperbole-mode-map (kbd k) nil))
+  ;; Talk setup, the only two departures from stock:
+  ;; - WikiWords active in every buffer, not just pages in `hywiki-directory'.
+  ;;   Under the stock :pages scope a new WikiWord in an ordinary Org file is
+  ;;   not a button, so the Action Key falls through to `org-meta-return'.
+  ;; - Action Key on {s-H} (Cmd-Shift-H); Assist Key is {C-u s-H}.  {M-RET}
+  ;;   keeps its stock behaviour.
+  (hywiki-mode :all)
   (hkey-set-key (kbd "s-H") #'hkey-either)
+  ;; HyRolo over the Sherlock Holmes canon (one Org file per story, one
+  ;; heading per paragraph).  `setopt', not `setq': the setter precomputes
+  ;; the expanded file list.  Keep two or more entries -- with a lone
+  ;; directory, consult hands back names relative to it and HyRolo looks
+  ;; for them in the wrong place.
+  (setopt hyrolo-file-list '("~/.rolo.org" "~/canon/org/"))
+  ;; WikiWords in EPUBs, HyRolo results and Embark collect/export buffers
+  ;; (embark-collect, occur, grep) too: all special modes, which HyWiki
+  ;; skips unless listed.  EPUBs and HyRolo redraw their whole buffer (per
+  ;; chapter, per search), so re-highlight after each redraw; HyWiki itself
+  ;; highlights Embark's buffers when they are first shown.
+  (dolist (mode '(nov-mode hyrolo-mode embark-collect-mode occur-mode grep-mode))
+    (add-to-list 'hypb:include-major-modes mode))
+  (add-hook 'nov-post-html-render-hook #'hywiki-maybe-highlight-references)
+  (add-hook 'hyrolo-display-hook #'hywiki-maybe-highlight-references)
+  (add-hook 'hyrolo-display-hook #'zetta-hyrolo-style)
+  (add-hook 'hyrolo-display-hook #'zetta-hyrolo-fold-drawers)
+  (add-hook 'post-command-hook #'zetta-hyrolo-reapply)
+  (add-hook 'hywiki-display-referent-hook #'zetta-hywiki-insert-title)
+  ;; Aliases for HyWiki pages.  Kept in a subdirectory so the module loader
+  ;; does not load it at startup, before Hyperbole is on the `load-path'.
+  (load (expand-file-name "modules/app/emacsconf/hywiki-aka" user-emacs-directory)))
 
-  ;; --- Give Hyperbole the physical M-<return> in outline buffers ---
-  ;; evil-collection's outline module binds the physical key M-<return> to
-  ;; `outline-insert-heading' in the normal-state aux map of `outline-mode-map'
-  ;; (which `outline-minor-mode' inherits via `set-keymap-parent'), and evil's
-  ;; keymaps sit in `emulation-mode-map-alists', outranking `hyperbole-mode-map'.
-  ;; So in e.g. an elisp buffer (outline-minor-mode + evil normal state) the
-  ;; physical M-<return> ran the outline command while the ASCII {M-RET} still
-  ;; ran Hyperbole's Action Key.  Rebind the physical key to `hkey-either' too so
-  ;; both forms match.  This package is `:defer 1', so `evil-collection-init'
-  ;; (hence the outline setup this overrides) has already run.
-  (when (fboundp 'evil-collection-define-key)
-    (evil-collection-define-key 'normal 'outline-mode-map
-      (kbd "M-<return>") 'hkey-either))
+(defvar-local zetta-hyrolo--styled nil
+  "Non-nil once `zetta-hyrolo-style' has run in this buffer.
+Not permanent: a major-mode switch clears it, which is how
+`zetta-hyrolo-reapply' notices one.")
 
-  ;; Keep HyRolo out of the major mode of files everything else reads.
-  (zetta-hyrolo-use-real-org-mode)
+(defun zetta-hyrolo-style ()
+  "Colour HyRolo's file banners and dim entry headings in its results.
+Headings are Org/outline stars or Markdown hashes followed by a space, so
+this works whichever rolo format a match came from.  Faces are appended
+text properties, so HyRolo's match highlight and WikiWord colours win."
+  (with-silent-modifications
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "^\\(?:\\(===.*\\|@loc> .*\\)\\|[*#]+[ \t].*\\)$" nil t)
+        (add-face-text-property (match-beginning 0) (match-end 0)
+                                (if (match-beginning 1) 'outline-1 'shadow) t))))
+  (setq zetta-hyrolo--styled t))
 
-  ;; Guards for the Action Key probe; see the two functions above.
-  (advice-add 'ibut:create :around #'zetta-hyperbole-quiet-ibut-probe)
-  (when (fboundp 'ibtypes::pathname)
-    (advice-add 'ibtypes::pathname :around
-                #'zetta-hyperbole-ibtype-ignore-invalid-regexp))
+(defun zetta-hyrolo-reapply ()
+  "Re-style *HyRolo* and restore its tab line after HyRolo resets the buffer.
+Moving through results (TAB, show/hide subtree) switches the buffer into
+each entry's source mode and back inside `delay-mode-hooks', and turns
+font-lock off: that strips the styling's text properties and the
+buffer-local `tab-line-mode', and the hooks that would restore them never
+run.  Runs from `post-command-hook', before redisplay, so nothing flashes."
+  (when (and (derived-mode-p 'hyrolo-mode) (not zetta-hyrolo--styled))
+    (zetta-hyrolo-style)
+    (unless (bound-and-true-p tab-line-mode)
+      (ignore-errors (tab-line-mode--turn-on)))))
 
-  ;; --- HyRolo: search the kb as the rolo source ---
-  ;; Built from `zetta-hyrolo-base-file-list' plus whichever (todo) corpus
-  ;; the source toggle currently selects; see the commentary above.
-  (zetta-hyrolo-update-file-list)
-  ;; Make the consult-driven grep commands resolve their matched files
-  ;; correctly (see `zetta-hyrolo-fix-consult-handoff' above).
-  (advice-add 'hyrolo-grep-input :filter-return
-              #'zetta-hyrolo-fix-consult-handoff))
+(defun zetta-hyrolo-fold-drawers ()
+  "Show each property drawer in HyRolo results as one dimmed line.
+org-remark notes carry long drawers that bury the excerpts.  Overlays,
+not Org folding: *HyRolo* is not an Org buffer, and overlays survive the
+mode switches HyRolo makes as you move through results."
+  (remove-overlays nil nil 'zetta-drawer t)
+  (save-excursion
+    (goto-char (point-min))
+    (while (re-search-forward "^[ \t]*:PROPERTIES:[ \t]*\n\\(?:.*\n\\)*?[ \t]*:END:[ \t]*$" nil t)
+      (let ((ov (make-overlay (match-beginning 0) (match-end 0))))
+        (overlay-put ov 'zetta-drawer t)
+        (overlay-put ov 'display (propertize ":PROPERTIES:…" 'face 'shadow))))))
+
+(defun zetta-hywiki-insert-title ()
+  "Give a new, empty HyWiki page an Org `#+title:' of its WikiWord.
+Runs from `hywiki-display-referent-hook', which leaves the displayed page
+as the current buffer.  Pages that already have content are untouched."
+  (let ((file (buffer-file-name)))
+    (when (and file
+               (derived-mode-p 'org-mode)
+               (= (buffer-size) 0)
+               (file-in-directory-p file hywiki-directory))
+      (insert (format "#+title: %s\n\n"
+                      (file-name-sans-extension (file-name-nondirectory file))))
+      (save-buffer))))
 
 ;;; hyperbole.el ends here

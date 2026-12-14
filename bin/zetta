@@ -880,7 +880,8 @@ cmd_ci_test() {
                                  (with-temp-buffer
                                    (insert-file-contents lock)
                                    (mapcar #'car (read (current-buffer))))))
-                       (missing (cl-remove-if (lambda (id) (memq id locked))
+                       (missing (cl-remove-if (lambda (id) (or (memq id locked)
+                                                               (memq id zetta-unpinned-packages)))
                                               (mapcar #'car (elpaca--queued)))))
                   (when missing
                     (message \"LOCK-MISSING %d queued packages have no elpaca-lock.el entry: %s\"

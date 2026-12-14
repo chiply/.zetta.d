@@ -204,7 +204,9 @@ Doom's pins or a `flake.lock`:
   entry floats at whatever upstream serves that day — the exact failure
   mode that broke fresh installs for ten weeks in mid-2026. CI prints a
   `LOCK-MISSING` warning for unpinned packages, and an optional pre-commit
-  hook nags locally: `git config core.hooksPath .githooks`
+  hook nags locally: `git config core.hooksPath .githooks`.  The exception
+  is `zetta-unpinned-packages` (own packages under active development, such
+  as tmuxel): they track their branch, and freeze and CI skip them.
 - **Bumping elpaca itself?** Elpaca's own pin is not in the lockfile — it's
   the `:ref` in `elpaca-order` in `source/bootstrap/bootstrap-elpaca.el`,
   because the installer clones elpaca before any lockfile is read. When

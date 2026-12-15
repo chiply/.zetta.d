@@ -805,30 +805,46 @@ repaints when it actually changed."
 
 ;; Zooming (text-scale) changes how many columns and rows fit in the
 ;; window, but ghostel resizes the terminal only when the window itself
-;; changes, so a zoomed terminal kept its old size: a shell got away
-;; with it (Emacs wraps the lines), tmux and other full-screen programs
-;; drew a shrunken or clipped screen that never rewrapped.  Resize it
-;; once the zoom settles: holding the key sends one resize, not one per
-;; step, which spares programs that redraw everything on SIGWINCH.
-(defvar zetta-ghostel-zoom-resize-delay 0.12
-  "Seconds after the last zoom step before the terminal is resized.")
+;; changes, so a zoomed terminal kept its old size: tmux and other
+;; full-screen programs drew a shrunken or clipped screen.  Resizing it
+;; alone is not enough: the font changes at once and the programs follow
+;; in their own time, so each step showed the old screen in the new font
+;; (tmux's right-hand pills adrift from the margin), then tmux's new one,
+;; then the program's.  So hold the display until they have caught up,
+;; and paint the font and the new layout as one.
+(defvar zetta-ghostel-zoom-limit 0.4
+  "Most seconds a zoom step waits for the terminal's programs to redraw.")
 
-(defvar zetta-ghostel--zoom-timer nil
-  "Pending resize after a zoom, or nil.")
+(defvar zetta-ghostel-zoom-quiet '(0.02 . 0.12)
+  "Seconds without a change that end the wait of a zoom step.
+The car counts while more input is waiting, as when the key is held
+down: long enough for tmux.  The cdr counts otherwise, and is long
+enough for a program that takes a moment to redraw.")
 
 (defun zetta-ghostel--resize-after-zoom ()
-  "Resize the terminals to fit their windows, soon; for `text-scale-mode-hook'."
-  (when (derived-mode-p 'ghostel-mode)
-    (when (timerp zetta-ghostel--zoom-timer)
-      (cancel-timer zetta-ghostel--zoom-timer))
-    (setq zetta-ghostel--zoom-timer
-          (run-with-timer zetta-ghostel-zoom-resize-delay nil
-                          (lambda ()
-                            (setq zetta-ghostel--zoom-timer nil)
-                            ;; What Emacs runs when a window changes:
-                            ;; each process's own sizing function, so
-                            ;; ghostel resizes the screen and the pty.
-                            (window--adjust-process-windows))))))
+  "Fit the terminal to its window, showing nothing until it is redrawn.
+For `text-scale-mode-hook'."
+  (when (and (derived-mode-p 'ghostel-mode)
+             (get-buffer-window nil t))
+    (let* ((inhibit-redisplay t)
+           (start (float-time))
+           (screen nil) (changed nil))
+      ;; What Emacs runs when a window changes: each process's own sizing
+      ;; function, so ghostel resizes the screen and the pty.
+      (window--adjust-process-windows)
+      (setq screen (buffer-hash))
+      (while (let* ((now (float-time)) (new (buffer-hash)))
+               (unless (equal new screen)
+                 (setq screen new changed now))
+               (and (< (- now start) zetta-ghostel-zoom-limit)
+                    (< (- now (or changed start))
+                       (cond ((not changed) (cdr zetta-ghostel-zoom-quiet))
+                             ((input-pending-p) (car zetta-ghostel-zoom-quiet))
+                             (t (cdr zetta-ghostel-zoom-quiet))))))
+        (accept-process-output nil 0.005)))
+    ;; Emacs skips the display while input waits; a held key should still
+    ;; show every step.
+    (redisplay t)))
 
 (add-hook 'text-scale-mode-hook #'zetta-ghostel--resize-after-zoom)
 
@@ -870,6 +886,56 @@ Around advice for `ghostel--window-adjust-process-window-size'."
 (with-eval-after-load 'ghostel
   (advice-add 'ghostel--window-adjust-process-window-size
               :around #'zetta-ghostel--size-with-real-bars))
+
+;; Draw whole frames.  macOS hands a pty's output over 1 KB at a time, and
+;; a full screen is easily sixty pieces.  ghostel draws a fixed moment
+;; after the first of them, so it often drew half a frame, and the rest a
+;; moment later: scrolling or a program's output came down the screen like
+;; a slow download, the more so the smaller the text and the larger the
+;; screen.  tmux brackets its own repaints (`terminal-features ... sync' in
+;; ~/.tmux.conf, which ghostel honours) but passes on what programs print
+;; as it comes.  So while pieces still arrive, hold the draw.
+(defvar zetta-ghostel-burst-gap 0.006
+  "Seconds without output after which a burst of it counts as complete.")
+
+(defvar zetta-ghostel-burst-limit 0.08
+  "Most seconds to hold a draw; output that never pauses is drawn this often.")
+
+(defvar-local zetta-ghostel--burst nil
+  "The burst being waited for, or nil: (START . PENDING).
+PENDING is `ghostel--pending-output' as it was last looked at.")
+
+(defvar ghostel--redraw-timer)
+(defvar ghostel--pending-output)
+(defvar ghostel--force-next-redraw)
+
+(defun zetta-ghostel--draw-whole-frames (fn buffer)
+  "Call FN, `ghostel--delayed-redraw', on BUFFER once its output pauses.
+A resize is drawn at once, and so is output that came in one small piece,
+such as the echo of a key."
+  (if (not (buffer-live-p buffer))
+      (funcall fn buffer)
+    (with-current-buffer buffer
+      (let ((pending ghostel--pending-output)
+            (now (float-time)))
+        (if (and pending
+                 ;; Not from the timer but forced: a resize.
+                 (or ghostel--redraw-timer (not ghostel--force-next-redraw))
+                 (or (cdr pending) (>= (length (car pending)) 1000))
+                 ;; Each piece is a new cons, so `eq' says none came.
+                 (not (eq pending (cdr zetta-ghostel--burst)))
+                 (< (- now (or (car zetta-ghostel--burst) now))
+                    zetta-ghostel-burst-limit))
+            (setq zetta-ghostel--burst
+                  (cons (or (car zetta-ghostel--burst) now) pending)
+                  ghostel--redraw-timer
+                  (run-with-timer zetta-ghostel-burst-gap nil
+                                  #'ghostel--delayed-redraw buffer))
+          (setq zetta-ghostel--burst nil)
+          (funcall fn buffer))))))
+
+(with-eval-after-load 'ghostel
+  (advice-add 'ghostel--delayed-redraw :around #'zetta-ghostel--draw-whole-frames))
 
 ;; The terminal gives every character a whole number of cells, but Emacs
 ;; draws each glyph at its font's own width: an emoji is about square,

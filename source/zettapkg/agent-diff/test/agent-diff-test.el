@@ -774,3 +774,32 @@
 (provide 'agent-diff-test)
 
 ;;; agent-diff-test.el ends here
+
+(ert-deftest agent-diff-test-large-change-outright ()
+  "A large change is replaced outright, quickly, and point keeps its file."
+  (agent-diff-test--with-repo
+    (agent-diff-test--write "a.txt" "a\n")
+    (agent-diff-test--write "b.txt" "b1\nb2\nb3\n")
+    (agent-diff-test--git "add" "-A")
+    (agent-diff-test--git "commit" "-qm" "base")
+    (agent-diff-test--write "a.txt" "a changed\n")
+    (agent-diff-test--write "b.txt" "b1\nb2 changed\nb3\n")
+    (let ((buffer (agent-diff-buffer dir)))
+      (agent-diff-test--settle buffer)
+      (with-current-buffer buffer
+        (agent-diff--goto-heading "b.txt")
+        (forward-line 2)
+        (let ((line (buffer-substring-no-properties (point) (line-end-position))))
+          ;; Far more than the gentle limit, ahead of b.txt.
+          (agent-diff-test--write "a.txt" (mapconcat (lambda (i) (format "line %d of a big change, long enough to add up quickly\n" i))
+                                                     (number-sequence 1 300) ""))
+          (agent-diff-test--settle buffer)
+          (should (> (buffer-size) (* 4 agent-diff--gentle-max)))
+          (should-not (agent-diff--folded-p (agent-diff--file-named "a.txt")))
+          (should (equal (car (agent-diff--heading-at (point))) "b.txt"))
+          (should (equal (buffer-substring-no-properties (point) (line-end-position)) line))
+          ;; And quickly, either way.
+          (let ((t0 (float-time)))
+            (agent-diff--replace "small\n")
+            (agent-diff--replace (agent-diff--text agent-diff--files))
+            (should (< (- (float-time) t0) 0.2))))))))

@@ -543,10 +543,18 @@ it.  This puts them back where they belong, changing no character."
               (put-text-property (+ (point-min) i) (+ (point-min) next) prop value)))
           (setq i next))))))
 
+(defconst agent-diff--gentle-max 4000
+  "Most characters of changed text `replace-buffer-contents' is given.
+It keeps point and the view with the text around them, and is quick
+for an agent's edits: 2-3 ms in a 130 KB diff.  On a large change, such
+as a new baseline, it took 1.7 s whatever its time limit, with Emacs
+frozen; past this a change is replaced outright, which takes no time.")
+
 (defun agent-diff--replace (text)
   "Make the buffer's text TEXT, changing only what differs.
 Point, the windows' starts and points, and marks stay with the text
-they were in when that text is unchanged."
+they were in when that text is unchanged.  A large change is replaced
+outright: then point and the windows keep to the file they were in."
   (let ((inhibit-read-only t)
         (src (generate-new-buffer " *agent-diff-new*" t)))
     (unwind-protect
@@ -565,6 +573,9 @@ they were in when that text is unchanged."
                           (eq (char-before (- (point-max) tail))
                               (aref text (- new-len tail 1))))
                 (cl-incf tail))
+              (if (> (max (- old-len head tail) (- new-len head tail))
+                     agent-diff--gentle-max)
+                  (agent-diff--replace-outright text head tail)
               ;; Narrowing would pull point into the region: it is kept by
               ;; a marker instead, which the replacement moves correctly.
               (save-excursion
@@ -576,8 +587,39 @@ they were in when that text is unchanged."
                   ;; a whole, which is still right, only less gentle.
                   (with-no-warnings ; obsolete in 31 for replace-region-contents,
                                         ; whose arguments differ between 29 and 31.
-                    (replace-buffer-contents src 0.2 1000000)))))))
+                    (replace-buffer-contents src 0.2 1000000))))))))
       (kill-buffer src))))
+
+(defun agent-diff--replace-outright (text head tail)
+  "Replace all but the first HEAD and last TAIL characters with TEXT's.
+Point and each window's point and start go back to the file they were
+in, as many lines into it as they were, or where that file now ends."
+  (let* ((beg (+ (point-min) head))
+         (place (lambda (pos)
+                  (save-excursion
+                    (goto-char pos)
+                    (when-let* ((heading (agent-diff--heading-at (point))))
+                      (cons (car heading) (count-lines (nth 1 heading) (line-beginning-position)))))))
+         (restore (lambda (where)
+                    (save-excursion
+                      (if-let* ((heading (and where (assoc (car where) (agent-diff--headings)))))
+                          (progn (goto-char (nth 1 heading))
+                                 (forward-line (min (cdr where)
+                                                    (max 0 (1- (count-lines (nth 1 heading) (nth 2 heading))))))
+                                 (point))
+                        (point-min)))))
+         (windows (mapcar (lambda (w) (list w (funcall place (window-start w))
+                                            (funcall place (window-point w))))
+                          (get-buffer-window-list nil nil t)))
+         (here (funcall place (point))))
+    (delete-region beg (- (point-max) tail))
+    (save-excursion
+      (goto-char beg)
+      (insert (substring text head (- (length text) tail))))
+    (goto-char (funcall restore here))
+    (pcase-dolist (`(,w ,start ,pt) windows)
+      (set-window-start w (funcall restore start) t)
+      (set-window-point w (funcall restore pt)))))
 
 (defun agent-diff--file-tags (file)
   "Return what FILE's header says beyond its changes, as short phrases."
@@ -953,7 +995,11 @@ FRESH is what `agent-diff--fresh-keys' returns."
        (if (> done 0) (format " · %d/%d reviewed" done all) ""))
      (if agent-diff--follow " · following" "")
      (if agent-diff--updated (format " · changed %s ago" (agent-diff--age agent-diff--updated)) "")
-     (if agent-diff--process " · …" "")
+     (if agent-diff--process
+         (propertize (format " · diffing against %s…"
+                             (pcase agent-diff--baseline ('head "HEAD") (b (symbol-name b))))
+                     'face 'bold)
+       "")
      (if (or (null agent-diff-fswatch-program) (process-live-p agent-diff--watcher)) ""
        (propertize " · not watching files (fswatch?)" 'face 'warning))
      (if agent-diff--error (propertize (concat " · " agent-diff--error) 'face 'error) ""))))

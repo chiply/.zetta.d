@@ -39,8 +39,8 @@
 ;; the thing to read.
 
 (defvar zetta-tmuxel-program-icons
-  '(("claude" nerd-icons-mdicon "nf-md-robot_outline")
-    ("claude.exe" nerd-icons-mdicon "nf-md-robot_outline")
+  '(("claude" nerd-icons-mdicon "nf-md-robot")
+    ("claude.exe" nerd-icons-mdicon "nf-md-robot")
     ("nvim" nerd-icons-devicon "nf-dev-vim")
     ("vim" nerd-icons-devicon "nf-dev-vim")
     ("emacs" nerd-icons-sucicon "nf-custom-emacs")
@@ -87,18 +87,21 @@ Without a family of its own the sidebar's font draws it, on its grid
 (defvar nerd-icons-mode-icon-alist)
 
 (defun zetta-tmuxel--program-icon (program)
-  "Return the icon of PROGRAM, a command name or path, or nil."
+  "Return the icon of PROGRAM, a command name or path, or nil without one.
+A program with no icon of its own gets a cog, so that names stay in
+their column."
   (when (and program (require 'nerd-icons nil t))
     (let ((name (file-name-nondirectory program)))
       (if-let* ((entry (assoc name zetta-tmuxel-program-icons)))
           (zetta-tmuxel--icon (nth 1 entry) (nth 2 entry) 'shadow)
-        (when-let* ((mode (cdr (seq-find (lambda (i)
+        (if-let* ((mode (cdr (seq-find (lambda (i)
                                            (string-match-p (concat "\\`" (car i) "\\'") name))
                                          interpreter-mode-alist)))
                     ;; nerd-icons falls back to a generic icon for modes it
                     ;; does not know: only ask for those it does.
                     ((assq mode nerd-icons-mode-icon-alist)))
-          (nerd-icons-icon-for-mode mode :face 'shadow))))))
+            (nerd-icons-icon-for-mode mode :face 'shadow)
+          (zetta-tmuxel--icon 'nerd-icons-mdicon "nf-md-cog_outline" 'shadow))))))
 
 (defun zetta-tmuxel--named-with-icon-p (name)
   "Return non-nil when window NAME starts with an icon-font glyph.
@@ -261,6 +264,10 @@ few steps, the tree barely there."
     (set-face-attribute 'tmuxel-sidebar-model nil :foreground brushup-fg-3 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-subagent nil :foreground brushup-fg-2)
     (set-face-attribute 'tmuxel-sidebar-command nil :foreground brushup-fg-2)
+    ;; Down the ladder with the hours; only the last step loses its weight.
+    (set-face-attribute 'tmuxel-sidebar-old nil :foreground brushup-fg-3 :inherit nil)
+    (set-face-attribute 'tmuxel-sidebar-older nil
+                        :foreground brushup-fg-5 :inherit nil :weight 'normal)
     ;; The bars are images, with the old theme's colours in them.
     (when-let* ((sidebar (get-buffer "*tmuxel-sidebar*")))
       (with-current-buffer sidebar (zetta-tmuxel--margin-draw)))))
@@ -293,6 +300,9 @@ few steps, the tree barely there."
   ;; At the default 42 the names and the third line were cut short.
   (tmuxel-sidebar-width 58)
   (tmuxel-sidebar-gauge 5)
+  ;; "8 done" on one row; names fade after an idle hour and an idle day.
+  (tmuxel-sidebar-group-done 2)
+  (tmuxel-sidebar-fade '((3600 . tmuxel-sidebar-old) (86400 . tmuxel-sidebar-older)))
   :config
   (tmuxel-mode 1)
   (add-hook 'tmuxel-icon-functions #'zetta-tmuxel-icon)

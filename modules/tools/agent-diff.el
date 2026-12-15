@@ -236,9 +236,12 @@ It has five rows where that has two, and a sidebar's width."
   "The changes of the agent in tmuxel PANE: this turn, and the session's."
   (when-let* ((totals (and (fboundp 'agent-diff-pane-totals)
                            (agent-diff-pane-totals (tmuxel-pane-id pane)))))
-    (let ((turn (plist-get totals :turn))
-          (session (plist-get totals :session)))
-      (when (or (and turn (> (nth 2 turn) 0)) (and session (> (nth 2 session) 0)))
+    (let* ((some (lambda (counts)
+                   ;; No lines either way is nothing to show.
+                   (and counts (< 0 (+ (nth 0 counts) (nth 1 counts))) counts)))
+           (turn (funcall some (plist-get totals :turn)))
+           (session (funcall some (plist-get totals :session))))
+      (when (or turn session)
         (propertize
          (concat (if turn (format "+%d −%d" (nth 0 turn) (nth 1 turn)) "")
                  (if (and session (not (equal session turn)))
@@ -277,6 +280,9 @@ For an agent that has edited nothing, the diff of its pane's repository."
 (declare-function agent-diff-show-agent "agent-diff")
 (declare-function agent-diff--active "agent-diff")
 (declare-function tmuxel-sidebar-open "tmuxel-sidebar")
+(declare-function tmuxel-buffers "tmuxel-terminal")
+(declare-function tmuxel-settle "tmuxel-terminal")
+(defvar tmuxel-settle-time)
 (declare-function tmuxel--window-of "tmuxel-terminal")
 (declare-function tmuxel-pane-active "tmuxel-tmux")
 (declare-function tmuxel-snapshot-window-panes "tmuxel-tmux")
@@ -367,8 +373,14 @@ is shown as you left it."
 You end up in the terminal, as with RET."
   (interactive)
   (require 'agent-diff)
-  (let ((pane (zetta-agent-diff--row-pane)))
-    (tmuxel-sidebar-open)
+  (let ((pane (zetta-agent-diff--row-pane))
+        (terminals (tmuxel-buffers))
+        (windows (length (window-list)))
+        ;; Both at once: nothing is drawn until the diff is there and the
+        ;; terminal has its final, narrower size.
+        (inhibit-redisplay t))
+    (let ((tmuxel-settle-time nil))
+      (tmuxel-sidebar-open))
     (let ((terminal (selected-window)))
       (unwind-protect
           ;; No diff to show is no reason to lose the terminal.
@@ -378,7 +390,13 @@ You end up in the terminal, as with RET."
                 (message "No pane on this row to diff"))
             (user-error (message "%s" (error-message-string err))))
         ;; Recorded, so the terminal is the window you were last in.
-        (when (window-live-p terminal) (select-window terminal))))))
+        (when (window-live-p terminal)
+          (select-window terminal)
+          ;; Swapping one open terminal for another has nothing to wait for.
+          (when (and (fboundp 'tmuxel-settle)
+                     (or (not (memq (window-buffer) terminals))
+                         (/= windows (length (window-list)))))
+            (tmuxel-settle (window-buffer))))))))
 
 (defun zetta-agent-diff--on-screen-p (pane)
   "Return non-nil when a diff on screen is the one of tmux PANE.

@@ -33,7 +33,7 @@ Code's hooks (see [Setup](#setup)).
 
 **The header line** reads, from left to right:
 
-- the lines added and removed against each of the three baselines. The
+- the lines added and removed against each of the four baselines. The
   one shown is in brackets. A `—` means that baseline has no snapshot
   (see [Baselines](#baselines));
 - how many files changed;
@@ -43,7 +43,14 @@ Code's hooks (see [Setup](#setup)).
   you are showing only its files;
 - `N/M reviewed`, once you mark hunks reviewed;
 - `following`, while follow is on;
-- when the diff last changed, `…` while a refresh runs, and any error.
+- how long ago the files last changed, `…` while a refresh runs, and any error.
+
+`agent-diff-header-format` replaces it with one of your own, drawn from
+`agent-diff-header-baselines` and `agent-diff-header-notes`. zetta's
+(`modules/tools/agent-diff.el`) has a row for each baseline, so it fits a
+sidebar: its label, counts and number of files. The baseline shown is a
+filled chip, and clicking a row shows that baseline. A last row has the
+active agent and the other notes, without the time of the last change.
 
 **The first three lines** list the latest edits, newest first: the
 time, the tool, the file and the agent. An edit made with the Edit or
@@ -75,7 +82,7 @@ are `z1`, `z2` and `z3`.
 | `TAB` (`za`)   | fold or unfold the hunk at point; on a heading, the file       |
 | `S-TAB`        | cycle the levels: files → hunks → everything                   |
 | `1` `2` `3` (`z1` `z2` `z3`) | show that level; `zM` = 1, `zR` = 3              |
-| `b`            | next baseline: HEAD → turn → session → HEAD                    |
+| `b`            | next baseline: HEAD → turn → session → main → HEAD             |
 | `a`            | pick the active agent, or go back to following the last editor |
 | `A`            | show only the active agent's files, or everything again        |
 | `s` / `S`      | stage the hunk / the whole file                                |
@@ -84,12 +91,13 @@ are `z1`, `z2` and `z3`.
 | `c`            | commit what is staged (opens Magit's commit buffer)            |
 | `r` / `R`      | mark the hunk / the whole file reviewed, or not                |
 | `f`            | follow: after each refresh, go to the newest change            |
+| `t`            | syntax highlighting on or off in this buffer                   |
 | `gr` (or `g`)  | refresh now                                                    |
 | `q`            | bury the buffer                                                |
 
 ## Baselines
 
-The diff can start from three points, and `b` cycles through them:
+The diff can start from four points, and `b` cycles through them:
 
 - **HEAD**, the default: everything not yet committed. This is the same
   as `git diff HEAD` plus untracked files.
@@ -97,6 +105,12 @@ The diff can start from three points, and `b` cycles through them:
   It shows what the agent is doing now, not what earlier turns or other
   people did before that.
 - **session**: what changed since the active agent's session started.
+- **main**: what changed since this branch left the main one, commits
+  included, as a pull request would show it. What the main branch gained
+  since then is left out. On the main branch itself, it is what you have
+  not pushed yet. The branch is the one the remote calls its default
+  (`origin/main`, say), as of your last fetch; set
+  `agent-diff-main-branch` for another, per repository if you like.
 
 The turn and session baselines come from snapshots the hook takes when a
 session starts and when you send a prompt (see [Setup](#setup)). A
@@ -192,6 +206,26 @@ until its own lines change: then it opens again, so you see what is
 new. The hunk keys work on folded hunks too: `s`, `u` and `x` act on the
 hunk whose `@@` line point is on.
 
+## Syntax highlighting
+
+The code in each hunk is coloured in its own language, on top of the
+added and removed backgrounds. `t` turns it off or on in one buffer;
+`agent-diff-syntax` sets the default. Added and unchanged lines are
+coloured from the whole file. Removed lines are no longer in it, so
+they are coloured from the hunk alone, which can go wrong in a hunk
+that starts inside a long string or comment. Only hunks on screen are
+coloured, and a hunk is coloured again when it changes.
+
+## Colours of added and removed lines
+
+A theme's diff faces are strong enough to be the only colour on a line,
+which drowns syntax colours. So the added and removed backgrounds here
+keep the theme's hues but are faint, equally so in any theme, light or
+dark, and the code keeps its usual ink. Words changed within a line are
+a step stronger. `agent-diff-tint` sets the strength (2.0 is twice as
+strong); nil leaves the theme's faces alone. They follow a change of
+theme. Only diff buffers are affected, not Magit or other diffs.
+
 ## Reviewing as it changes
 
 - **New lines flash.** The `+` and `-` lines that are new since the
@@ -222,6 +256,13 @@ this session, in the files that agent edited.
   on an agent row to open that agent's diff on the turn baseline with
   the agent picked. On an agent that has not edited yet, `=` opens the
   diff of its pane's repository.
+- **Terminal and diff together**: `C-RET` on a row opens its terminal,
+  as `RET` does, and its diff in a sidebar on the right. On another
+  agent, both are swapped in place. A diff starts two text sizes down;
+  after that it keeps the size you give it, until its buffer is killed.
+  Rows have two bars at the left: the first marks the terminal on
+  screen, the second the diff on screen. Both on one row: they belong
+  together.
 - **The tab bar** (row 2, right) sums every agent's changes this turn,
   with `·N` when more than one agent has changes. It is hidden until an
   agent has changed something this turn. Hover for each agent and its
@@ -295,6 +336,11 @@ and refreshes when it is shown again.
 | `agent-diff-collapse-lines`     | 400                        | fold a file with more changed lines than this            |
 | `agent-diff-collapse-regexps`   | lock files, `go.sum`, …    | fold files whose names match                             |
 | `agent-diff-fade-seconds`       | 4.0                        | how long new hunks stay highlighted; nil turns it off    |
+| `agent-diff-syntax`             | t                          | highlight the code in hunks in its own language          |
+| `agent-diff-syntax-max`         | 50000                      | leave hunks with more characters than this plain         |
+| `agent-diff-tint`               | 1.0                        | strength of the added and removed backgrounds; nil for the theme's |
+| `agent-diff-main-branch`        | nil                        | the branch `main` compares with; nil finds it            |
+| `agent-diff-header-format`      | the built-in line          | the buffer's `header-line-format`                        |
 | `agent-diff-delay`              | 0.15                       | wait this long after a change before refreshing          |
 | `agent-diff-track-days`         | 2                          | agents idle for longer are not counted                   |
 | `agent-diff-log-directory`      | `~/.local/state/agent-diff` | where the hook writes the logs                           |

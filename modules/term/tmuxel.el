@@ -20,7 +20,7 @@
 ;;   , T n  jump to the agent that wants you (blocked, then done)
 ;;   , T b  sidebar: agents, then every session/window/pane with a status
 ;;          (agent state, failed, serving :PORT, running, ok, idle).
-;;          RET opens, TAB folds, S-TAB / 1 2 3 fold levels, ^ parent row,
+;;          RET opens, C-RET opens with the diff beside it, TAB folds, S-TAB / 1 2 3 fold levels, ^ parent row,
 ;;          ]] / [[ rows, . acts, a = , T n, gr refreshes.  The tmux
 ;;          section starts folded; icons come from nerd-icons (below).  Command status needs the zsh hook
 ;;          ~/.config/zsh/tmux-command-status.zsh (sourced by ~/.zshrc).
@@ -117,9 +117,16 @@ a second icon in front of that would only repeat it."
   :custom
   ;; The tmux tree is a low-level map of what runs; open it when wanted.
   (tmuxel-sidebar-initially-folded '(tmux))
+  ;; At the default 42 the names and the third line were cut short.
+  (tmuxel-sidebar-width 58)
   :config
   (tmuxel-mode 1)
   (add-hook 'tmuxel-icon-functions #'zetta-tmuxel-icon)
+  ;; One size down, when the sidebar is first made: the mode starts once
+  ;; per buffer, so a size you pick yourself survives closing it.
+  (add-hook 'tmuxel-sidebar-mode-hook (defun zetta-tmuxel--sidebar-scale ()
+                                        "Start the sidebar one text size down."
+                                        (text-scale-set -1)))
   ;; Icons beside tmux candidates in C-x b and tmuxel's prompts, through
   ;; all-the-icons-completion (modules/tools/multi-compile.el), which
   ;; asks per completion category.

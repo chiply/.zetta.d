@@ -332,7 +332,8 @@ It runs at the repository root with the git executable in $GIT."
    "base=${AGENT_DIFF_BASE:-HEAD}; [ \"$base\" = HEAD ] && base=$head\n"
    "\"$GIT\" cat-file -e \"$base^{tree}\" 2>/dev/null ||"
    " { echo \"snapshot $base is gone (git gc?)\" >&2; exit 3; }\n"
-   "exec \"$GIT\" -c core.quotepath=off -c diff.noprefix=false diff --no-color --no-ext-diff"
+   ;; Not exec: that would skip the EXIT trap and leak $tmp.
+   "\"$GIT\" -c core.quotepath=off -c diff.noprefix=false diff --no-color --no-ext-diff"
    " -M --src-prefix=a/ --dst-prefix=b/ \"$base\" \"$tree\"\n"))
 
 (defun agent-diff--parse-preamble (output)
@@ -564,8 +565,9 @@ outright: then point and the windows keep to the file they were in."
           ;; algorithm only sees what lies between them.
           (let* ((old-len (buffer-size))
                  (new-len (length text))
-                 (head (let ((cmp (compare-buffer-substrings
-                                   nil (point-min) (point-max) src 1 (1+ new-len))))
+                 (head (let ((cmp (let ((case-fold-search nil)) ; a case-only edit is an edit
+                                    (compare-buffer-substrings
+                                     nil (point-min) (point-max) src 1 (1+ new-len)))))
                          (if (zerop cmp) (1+ old-len) (1- (abs cmp)))))
                  (tail 0))
             (when (or (/= old-len new-len) (<= head old-len))
@@ -1021,12 +1023,18 @@ FRESH is what `agent-diff--fresh-keys' returns."
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
           (setq agent-diff--process nil)
-          (if (zerop (process-exit-status proc))
-              (progn
-                (setq agent-diff--error nil)
-                (let ((output (with-current-buffer out (buffer-string))))
-                  (agent-diff--parse-preamble output)
-                  (agent-diff--render (agent-diff-parse output))))
+          ;; The baseline changed while this ran (b): its diff belongs
+          ;; to the old one, so run again instead of showing it.
+          (cond
+           ((not (equal (process-get proc 'agent-diff-base)
+                        (agent-diff--base-tree agent-diff--baseline)))
+            (setq agent-diff--again t))
+           ((zerop (process-exit-status proc))
+            (setq agent-diff--error nil)
+            (let ((output (with-current-buffer out (buffer-string))))
+              (agent-diff--parse-preamble output)
+              (agent-diff--render (agent-diff-parse output))))
+           (t
             (setq agent-diff--error
                   (let ((text (and (buffer-live-p errors)
                                    (with-current-buffer errors
@@ -1035,7 +1043,7 @@ FRESH is what `agent-diff--fresh-keys' returns."
                     (if (and text (not (string-empty-p text)))
                         (car (last (split-string text "\n" t)))
                       (format "git failed (exit %d)" (process-exit-status proc)))))
-            (force-mode-line-update))
+            (force-mode-line-update)))
           (when agent-diff--again
             (setq agent-diff--again nil)
             (agent-diff-refresh))))
@@ -1081,6 +1089,8 @@ While a refresh runs, one more is done once it ends."
                :noquery t
                :sentinel #'agent-diff--sentinel))
         (process-put agent-diff--process 'agent-diff-buffer (current-buffer))
+        (process-put agent-diff--process 'agent-diff-base
+                     (agent-diff--base-tree agent-diff--baseline))
         (process-put agent-diff--process 'agent-diff-errors errors)
         (force-mode-line-update)))))
 
@@ -1283,10 +1293,15 @@ Whole ignored directories come first; there are at most
   "Handle the `file-notify' EVENT on the log directory."
   (agent-diff--log-changed (nth 2 event)))
 
-(defun agent-diff--log-output (_proc output)
-  "Handle OUTPUT of the fswatch on the log directory: changed paths."
-  (dolist (file (split-string output "\n" t))
-    (agent-diff--log-changed file)))
+(defun agent-diff--log-output (proc output)
+  "Handle OUTPUT of the fswatch PROC on the log directory: changed paths.
+A path can arrive split across two calls: the unfinished end waits on PROC."
+  (let* ((text (concat (or (process-get proc 'agent-diff-partial) "") output))
+         (lines (split-string text "\n")))
+    (process-put proc 'agent-diff-partial (car (last lines)))
+    (dolist (file (butlast lines))
+      (unless (string-empty-p file)
+        (agent-diff--log-changed file)))))
 
 (defun agent-diff--watch-log ()
   "Watch `agent-diff-log-directory', once for every buffer."

@@ -116,6 +116,7 @@
   "Open the diff of the agent on this sidebar row, against its turn.
 For an agent that has edited nothing, the diff of its pane's repository."
   (interactive)
+  (require 'agent-diff)
   (let* ((id (get-text-property (point) 'tmuxel-target))
          (totals (and id (agent-diff-pane-totals id))))
     (cond

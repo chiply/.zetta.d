@@ -843,6 +843,13 @@ repaints when it actually changed."
 ;; long is scaled down to fit (`height') and then padded.  Widths are
 ;; measured once per glyph, face and cell width, so a redraw only looks
 ;; up what it has seen before.
+;;
+;; Box drawing, blocks and powerline separators are left alone: they
+;; join up with their neighbours, and padding them would break a line
+;; into dashes and scaling them would open gaps between rows.
+(defconst zetta-ghostel--fit-skip "\u2500-\u259F\uE0A0-\uE0D7"
+  "Characters the glyph fitting never touches, for `skip-chars-forward'.")
+
 (defvar-local zetta-ghostel--fit-cache nil
   "Cell width the cache is for, and a table of glyph to display spec.")
 
@@ -883,7 +890,8 @@ repaints when it actually changed."
       (with-silent-modifications
         (save-excursion
           (goto-char beg)
-          (while (progn (skip-chars-forward "\0-\177" end) (< (point) end))
+          (while (progn (skip-chars-forward (concat "\0-\177" zetta-ghostel--fit-skip) end)
+                        (< (point) end))
             (let* ((start (point))
                    ;; A composed sequence (a flag, a ZWJ family, an emoji
                    ;; with its variation selector) is one glyph.
@@ -1042,6 +1050,21 @@ With point back on the cursor the redraw that follows is free to move it."
   (when (zetta-ghostel--navigated-p)
     (goto-char (min zetta-ghostel--cursor-point (point-max)))))
 
+;; Drops act on the terminal they land on.  A drop runs with the
+;; SELECTED window's buffer current, so with point in another window (the
+;; agent-diff buffer, say) `ghostel--drop' found no terminal there and did
+;; nothing.  Ghostel 0.68's `ghostel--drop' does this itself: delete this
+;; with the upgrade.
+(defun zetta-ghostel--drop-in-target (orig-fn event)
+  "Call ORIG-FN with EVENT in the buffer of the window it was dropped on."
+  (let ((window (posn-window (nth 1 event))))
+    (if (and (windowp window)
+             (eq (buffer-local-value 'major-mode (window-buffer window))
+                 'ghostel-mode))
+        (with-current-buffer (window-buffer window)
+          (funcall orig-fn event))
+      (funcall orig-fn event))))
+
 (defun zetta-ghostel-send-up ()
   "Send the up-arrow key to the ghostel terminal."
   (interactive)
@@ -1089,6 +1112,7 @@ With point back on the cursor the redraw that follows is free to move it."
                 (append project-switch-commands
                         (list '(ghostel-project "Ghostel"))))))))
 
+  (advice-add 'ghostel--drop :around #'zetta-ghostel--drop-in-target)
   (advice-add 'ghostel--set-cursor-style :around
               #'zetta-ghostel--evil-owns-cursor)
   (advice-add 'ghostel--redraw :after

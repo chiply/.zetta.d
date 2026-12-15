@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.2.11](https://github.com/chiply/.zetta.d/compare/v0.2.10...v0.2.11) (2026-12-15)
+
+
+### Features
+
+* agent-diff, tmuxel icons and folding, ghostel fixes ([#159](https://github.com/chiply/.zetta.d/issues/159)) ([8d6aa42](https://github.com/chiply/.zetta.d/commit/8d6aa4209998b46db69b8148efdfd18552c98750))
+* **completion:** highlight @ annotation matches in Vertico ([13abf40](https://github.com/chiply/.zetta.d/commit/13abf40e93ce5f58c6565a8286f6bccb4fa35945))
+* **hyperbole:** stock setup for EmacsConf 2026, HyWiki aliases in EPUBs, HyRolo results, Embark, occur, grep and eww buffers, and Sherlock Holmes canon search with HyRolo ([13abf40](https://github.com/chiply/.zetta.d/commit/13abf40e93ce5f58c6565a8286f6bccb4fa35945))
+* **org:** org-tree-slide slideshows without editing furniture, parent headings as an outline, C-j and C-k between slides ([13abf40](https://github.com/chiply/.zetta.d/commit/13abf40e93ce5f58c6565a8286f6bccb4fa35945))
+* **term:** tmuxel module, installed from chiply/tmuxel pinned in elpaca-lock.el: tmux sessions and windows from Emacs under , T, tmux windows in C-x b, and a tmux entry in the project-switch menu; the tmuxel/ runtime cache in user-emacs-directory is ignored ([6c8614b](https://github.com/chiply/.zetta.d/commit/6c8614b89a9c4a72f644fb8b0f472da1febda454))
+* **term:** tmuxel nerd-icons, folded tmux section; ghostel drops land in the window under the mouse ([8d6aa42](https://github.com/chiply/.zetta.d/commit/8d6aa4209998b46db69b8148efdfd18552c98750))
+* **term:** tmuxel sidebar keys for rearranging and editing ([8d6aa42](https://github.com/chiply/.zetta.d/commit/8d6aa4209998b46db69b8148efdfd18552c98750))
+* **term:** tmuxel sidebar of agents and the tmux tree, its keys under Evil, and the , T binding fixed; tmuxel is no longer pinned in elpaca-lock.el (zetta-unpinned-packages, skipped by zetta freeze and the CI lock check) ([13abf40](https://github.com/chiply/.zetta.d/commit/13abf40e93ce5f58c6565a8286f6bccb4fa35945))
+* **term:** tmuxel, tmux sessions and windows from Emacs ([#156](https://github.com/chiply/.zetta.d/issues/156)) ([6c8614b](https://github.com/chiply/.zetta.d/commit/6c8614b89a9c4a72f644fb8b0f472da1febda454))
+* tmuxel sidebar, HyWiki aliases, slideshows, completion fixes ([#158](https://github.com/chiply/.zetta.d/issues/158)) ([13abf40](https://github.com/chiply/.zetta.d/commit/13abf40e93ce5f58c6565a8286f6bccb4fa35945))
+* **tools:** agent-diff, a live diff for watching agents work ([8d6aa42](https://github.com/chiply/.zetta.d/commit/8d6aa4209998b46db69b8148efdfd18552c98750))
+
+
+### Bug Fixes
+
+* **agent-diff:** stop leaking a temp index per refresh, keep split fswatch lines, honour case in no-op checks, drop renders from a stale baseline ([8d6aa42](https://github.com/chiply/.zetta.d/commit/8d6aa4209998b46db69b8148efdfd18552c98750))
+* **agent-diff:** switch baselines without freezing Emacs ([8d6aa42](https://github.com/chiply/.zetta.d/commit/8d6aa4209998b46db69b8148efdfd18552c98750))
+* **completion:** keep Corfu out of Vertico minibuffers; the orderless separator absorbs spaces around the comma ([13abf40](https://github.com/chiply/.zetta.d/commit/13abf40e93ce5f58c6565a8286f6bccb4fa35945))
+* **ghostel:** resize the terminal on zoom; fit glyphs to their cells ([8d6aa42](https://github.com/chiply/.zetta.d/commit/8d6aa4209998b46db69b8148efdfd18552c98750))
+* **modeline:** restore closing quotes in zetta-git-branch regexps ([13abf40](https://github.com/chiply/.zetta.d/commit/13abf40e93ce5f58c6565a8286f6bccb4fa35945))
+
 ## [0.2.10](https://github.com/chiply/.zetta.d/compare/v0.2.9...v0.2.10) (2026-10-24)
 
 

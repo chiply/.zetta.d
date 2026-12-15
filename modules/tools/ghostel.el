@@ -803,6 +803,142 @@ repaints when it actually changed."
 (with-eval-after-load 'ghostel
   (add-hook 'window-configuration-change-hook #'zetta-ghostel-sync-tint 90))
 
+;; Zooming (text-scale) changes how many columns and rows fit in the
+;; window, but ghostel resizes the terminal only when the window itself
+;; changes, so a zoomed terminal kept its old size: a shell got away
+;; with it (Emacs wraps the lines), tmux and other full-screen programs
+;; drew a shrunken or clipped screen that never rewrapped.  Resize it
+;; once the zoom settles: holding the key sends one resize, not one per
+;; step, which spares programs that redraw everything on SIGWINCH.
+(defvar zetta-ghostel-zoom-resize-delay 0.12
+  "Seconds after the last zoom step before the terminal is resized.")
+
+(defvar zetta-ghostel--zoom-timer nil
+  "Pending resize after a zoom, or nil.")
+
+(defun zetta-ghostel--resize-after-zoom ()
+  "Resize the terminals to fit their windows, soon; for `text-scale-mode-hook'."
+  (when (derived-mode-p 'ghostel-mode)
+    (when (timerp zetta-ghostel--zoom-timer)
+      (cancel-timer zetta-ghostel--zoom-timer))
+    (setq zetta-ghostel--zoom-timer
+          (run-with-timer zetta-ghostel-zoom-resize-delay nil
+                          (lambda ()
+                            (setq zetta-ghostel--zoom-timer nil)
+                            ;; What Emacs runs when a window changes:
+                            ;; each process's own sizing function, so
+                            ;; ghostel resizes the screen and the pty.
+                            (window--adjust-process-windows))))))
+
+(add-hook 'text-scale-mode-hook #'zetta-ghostel--resize-after-zoom)
+
+;; The terminal gives every character a whole number of cells, but Emacs
+;; draws each glyph at its font's own width: an emoji is about square,
+;; so in two monospace cells it comes up short, and a Nerd Font icon or
+;; a fallback font's symbol can run long.  Every such glyph pushes the
+;; rest of its row sideways, and tables and box drawing go ragged.
+;; Ghostty draws each glyph into its cells; this does the same with
+;; display properties, for any character, not a list of known ones: a
+;; glyph that is short is padded to its cells (`min-width'), one that is
+;; long is scaled down to fit (`height') and then padded.  Widths are
+;; measured once per glyph, face and cell width, so a redraw only looks
+;; up what it has seen before.
+;;
+;; Box drawing, blocks and powerline separators are left alone: they
+;; join up with their neighbours, and padding them would break a line
+;; into dashes and scaling them would open gaps between rows.
+(defconst zetta-ghostel--fit-skip "\u2500-\u259F\uE0A0-\uE0D7"
+  "Characters the glyph fitting never touches, for `skip-chars-forward'.")
+
+(defvar-local zetta-ghostel--fit-cache nil
+  "Cell width the cache is for, and a table of glyph to display spec.")
+
+(defun zetta-ghostel--measure (win beg end)
+  "Pixel width the text from BEG to END takes in WIN."
+  (let ((bol (save-excursion (goto-char beg) (line-beginning-position))))
+    ;; From the line's start: measured from BEG itself, a line-start
+    ;; position would count whatever the window draws before the text.
+    (- (car (window-text-pixel-size win bol end))
+       (car (window-text-pixel-size win bol beg)))))
+
+(defun zetta-ghostel--fit-spec (win beg end cols cell)
+  "The display spec that makes BEG..END take COLS cells of CELL pixels."
+  (let* ((key (cons (buffer-substring-no-properties beg end)
+                    (get-text-property beg 'face)))
+         (cache (cdr zetta-ghostel--fit-cache))
+         (spec (gethash key cache 'none)))
+    (when (eq spec 'none)
+      (remove-list-of-text-properties beg end '(display zetta-ghostel-fit))
+      (let ((px (zetta-ghostel--measure win beg end))
+            (target (* cols cell)))
+        (setq spec (cond ((or (<= px 0) (= px target)) nil)
+                         ((< px target) `(min-width ((,target))))
+                         ;; A little under, so rounding never runs long;
+                         ;; the padding makes up the rest.
+                         (t `((height ,(* 0.97 (/ (float target) px)))
+                              (min-width ((,target)))))))
+        (puthash key spec cache)))
+    spec))
+
+(defun zetta-ghostel--fit-glyphs (beg end)
+  "Make every non-ASCII glyph from BEG to END fill exactly its cells."
+  (when-let* ((win (get-buffer-window nil t))
+              ((display-graphic-p (window-frame win))))
+    (let ((cell (with-selected-window win (default-font-width))))
+      (unless (eql cell (car zetta-ghostel--fit-cache))
+        (setq zetta-ghostel--fit-cache (cons cell (make-hash-table :test #'equal))))
+      (with-silent-modifications
+        (save-excursion
+          (goto-char beg)
+          (while (progn (skip-chars-forward (concat "\0-\177" zetta-ghostel--fit-skip) end)
+                        (< (point) end))
+            (let* ((start (point))
+                   ;; A composed sequence (a flag, a ZWJ family, an emoji
+                   ;; with its variation selector) is one glyph.
+                   (comp (find-composition start nil nil t))
+                   (stop (if (and comp (= (car comp) start)) (cadr comp) (1+ start)))
+                   (cols (string-width (buffer-substring-no-properties start stop)))
+                   (display (get-text-property start 'display)))
+              ;; Leave alone what has a display property of its own.
+              (when (and (> cols 0)
+                         (or (null display) (get-text-property start 'zetta-ghostel-fit)))
+                (if-let* ((spec (zetta-ghostel--fit-spec win start stop cols cell)))
+                    ;; A fresh list each time: `min-width' spans text
+                    ;; whose property is `eq', so glyphs must not share.
+                    (add-text-properties start stop
+                                         (list 'display (copy-tree spec)
+                                               'zetta-ghostel-fit t))
+                  (remove-list-of-text-properties start stop '(display zetta-ghostel-fit))))
+              (goto-char stop))))))))
+
+(defun zetta-ghostel--fit-after-redraw (&rest _)
+  "Fit the glyphs of the terminal screen and what windows show of it."
+  (when (derived-mode-p 'ghostel-mode)
+    (let ((from (save-excursion
+                  (goto-char (point-max))
+                  (forward-line (- (max 1 (or ghostel--term-rows 1))))
+                  (point))))
+      (dolist (win (get-buffer-window-list nil nil t))
+        (setq from (min from (window-start win))))
+      (zetta-ghostel--fit-glyphs from (point-max)))))
+
+(defun zetta-ghostel--fit-on-scroll (win start)
+  "Fit the glyphs WIN shows from START: scrollback it scrolled to.
+For `window-scroll-functions'."
+  (with-current-buffer (window-buffer win)
+    (zetta-ghostel--fit-glyphs
+     start (save-excursion (goto-char start)
+                           (forward-line (1+ (window-body-height win)))
+                           (point)))))
+
+(defun zetta-ghostel--fit-setup ()
+  "Fit glyphs to their cells in this terminal buffer as it scrolls."
+  (add-hook 'window-scroll-functions #'zetta-ghostel--fit-on-scroll nil t))
+
+(with-eval-after-load 'ghostel
+  (advice-add 'ghostel--redraw :after #'zetta-ghostel--fit-after-redraw)
+  (add-hook 'ghostel-mode-hook #'zetta-ghostel--fit-setup))
+
 (defun zetta-ghostel--restore-cursor-column (&rest _)
   "Put point at the terminal's cursor column even on a trimmed trailing blank.
 
@@ -914,6 +1050,21 @@ With point back on the cursor the redraw that follows is free to move it."
   (when (zetta-ghostel--navigated-p)
     (goto-char (min zetta-ghostel--cursor-point (point-max)))))
 
+;; Drops act on the terminal they land on.  A drop runs with the
+;; SELECTED window's buffer current, so with point in another window (the
+;; agent-diff buffer, say) `ghostel--drop' found no terminal there and did
+;; nothing.  Ghostel 0.68's `ghostel--drop' does this itself: delete this
+;; with the upgrade.
+(defun zetta-ghostel--drop-in-target (orig-fn event)
+  "Call ORIG-FN with EVENT in the buffer of the window it was dropped on."
+  (let ((window (posn-window (nth 1 event))))
+    (if (and (windowp window)
+             (eq (buffer-local-value 'major-mode (window-buffer window))
+                 'ghostel-mode))
+        (with-current-buffer (window-buffer window)
+          (funcall orig-fn event))
+      (funcall orig-fn event))))
+
 (defun zetta-ghostel-send-up ()
   "Send the up-arrow key to the ghostel terminal."
   (interactive)
@@ -961,6 +1112,7 @@ With point back on the cursor the redraw that follows is free to move it."
                 (append project-switch-commands
                         (list '(ghostel-project "Ghostel"))))))))
 
+  (advice-add 'ghostel--drop :around #'zetta-ghostel--drop-in-target)
   (advice-add 'ghostel--set-cursor-style :around
               #'zetta-ghostel--evil-owns-cursor)
   (advice-add 'ghostel--redraw :after

@@ -182,7 +182,7 @@ in the order they appear in the `zetta-modules!' declaration.")
              "typescript-mode.el" "biome.el" "graphviz-dot-mode.el" "svelte.el"
              "sql.el" "sqlite.el" "ein.el" "dbt.el"))
     (tools . ("grep.el" "replace.el" "ag.el" "wgrep.el" "vc.el" "transient.el"
-              "magit.el" "forge.el" "git-gutter.el" "docker.el" "dockerfile-mode.el"
+              "magit.el" "forge.el" "git-gutter.el" "agent-diff.el" "docker.el" "dockerfile-mode.el"
               "docker-compose-mode.el" "convention.el" "tree-mode.el" "dap-mode.el"
               "dired.el" "dired-subtree.el" "dired-ranger.el" "tokei.el" "lsp.el"
               ;; consult-lsp AFTER lsp.el: lsp-mode is its elpaca dependency —

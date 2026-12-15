@@ -50,9 +50,13 @@
     (add-to-list 'consult-buffer-sources 'tmuxel-consult-source 'append))
   :config
   (tmuxel-mode 1)
-  ;; The sidebar opens in evil's normal state, whose RET/TAB/n/g shadow
-  ;; the mode's keys.  Bind them for normal state in the mode's own map:
-  ;; j/k/gg/G still move by line, ]] and [[ by row.
+  ;; The sidebar opens in evil's normal state, whose keys shadow the
+  ;; mode's.  Bind them for normal state in the mode's own map: j/k/gg/G
+  ;; still move by line, ]] and [[ by row; the action keys (c, r, D, |,
+  ;; _, s, <, >, b, z, x, v, R), the rearranging keys (m, u, U mark; w
+  ;; picks up, y and Y drop; M moves to a named place; e edits the tree
+  ;; as text) and ? (lists them all) take over the editing keys, which
+  ;; do nothing in a read-only buffer.
   (with-eval-after-load 'evil
     (evil-define-key* '(normal motion) tmuxel-sidebar-mode-map
       (kbd "RET") #'tmuxel-sidebar-open
@@ -65,6 +69,30 @@
       "gr" #'tmuxel-sidebar-refresh
       "]]" #'tmuxel-sidebar-next
       "[[" #'tmuxel-sidebar-previous
+      "o" #'tmuxel-sidebar-open-other-window
+      "c" #'tmuxel-sidebar-new-window
+      "C" #'tmuxel-sidebar-new-session
+      "r" #'tmuxel-sidebar-rename
+      "D" #'tmuxel-sidebar-kill
+      "|" #'tmuxel-sidebar-split-right
+      "_" #'tmuxel-sidebar-split-below
+      "m" #'tmuxel-sidebar-mark
+      "u" #'tmuxel-sidebar-unmark
+      "U" #'tmuxel-sidebar-unmark-all
+      "w" #'tmuxel-sidebar-pick-up
+      "y" #'tmuxel-sidebar-drop
+      "Y" #'tmuxel-sidebar-drop-before
+      "M" #'tmuxel-sidebar-move-to
+      "e" #'tmuxel-edit
+      "s" #'tmuxel-sidebar-swap
+      "<" #'tmuxel-sidebar-move-up
+      ">" #'tmuxel-sidebar-move-down
+      "b" #'tmuxel-sidebar-break
+      "z" #'tmuxel-sidebar-zoom
+      "x" #'tmuxel-sidebar-send
+      "v" #'tmuxel-sidebar-capture
+      "R" #'tmuxel-sidebar-respawn
+      "?" #'tmuxel-sidebar-help
       "q" #'quit-window))
   (with-eval-after-load 'project
     (add-to-list 'project-switch-commands '(tmuxel-project "tmux") t)))

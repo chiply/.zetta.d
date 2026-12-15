@@ -1,0 +1,1876 @@
+;;; agent-diff.el --- A live diff of a repository while agents write code -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Charlie Holland
+
+;; Author: Charlie Holland
+;; Package-Requires: ((emacs "29.1"))
+
+;;; Commentary:
+
+;; The manual is README.md, beside this file.
+
+;; `agent-diff' shows a repository's changes against HEAD in a buffer
+;; that keeps itself current while coding agents (or you) edit files:
+;; every change in the working tree, untracked files included.
+;;
+;; Each refresh snapshots the working tree into a git tree through a
+;; temporary index (`git add -A' with GIT_INDEX_FILE pointing at a copy
+;; of the real index, then `git write-tree'), so your index is never
+;; touched and new files show up, then diffs HEAD against that tree.
+;; Both run asynchronously; a refresh asked for while one runs is done
+;; once it ends.
+;;
+;; The buffer is updated in place with `replace-region-contents', which
+;; changes only the text that differs: point, the window's start and
+;; anything else anchored in unchanged text stay where they are, so the
+;; view moves only when the text you are looking at changes.
+;;
+;; It refreshes on its own, `agent-diff-delay' after a change:
+;;
+;; - `fswatch' watches the repository (git's objects and ignored paths
+;;   left out; HEAD, the index and refs kept, so a commit or staging
+;;   refreshes it too);
+;; - coding agents' hooks append each file they edit to a log in
+;;   `agent-diff-log-directory', one file per repository, which Emacs
+;;   watches (see ~/.claude/agent-diff-hook.sh).
+;;
+;; A buffer that is not on screen only notes that it is stale, and
+;; refreshes as soon as it is shown again.
+;;
+;; Three baselines, \<agent-diff-mode-map>\[agent-diff-cycle-baseline] cycles them; the header line counts
+;; lines added and removed against all three, the shown one in brackets:
+;;
+;; - HEAD, the default: every change not yet committed;
+;; - turn: since you last sent the active agent a prompt;
+;; - session: since the active agent's session began.
+;;
+;; The turn and session baselines are snapshots of the working tree the
+;; hook takes then (agent-diff-hook.sh, logged with the edits).  The
+;; active agent is the last one to edit the repository, unless you pick
+;; one with \[agent-diff-pick-agent].  Each file's heading names the agents that
+;; edited it since the baseline; \[agent-diff-only-agent] shows only the active agent's
+;; files.  The three latest edits are listed at the top.
+;;
+;; Acting on what you see, at point: \[agent-diff-stage] stages the hunk and \[agent-diff-stage-file]
+;; the file, \[agent-diff-unstage] and \[agent-diff-unstage-file] unstage them, \[agent-diff-revert] reverts the hunk in the
+;; working tree (after asking) and \[agent-diff-commit] commits what is staged.  A file
+;; heading says when the file is staged, or partly.  Against the turn
+;; or the session, reverting undoes the agent's change; staging works
+;; when the hunk's lines still match the index.
+;;
+;; Reviewing: a hunk that is new or changed since the last refresh is
+;; highlighted, and the highlight fades (`agent-diff-fade-seconds').
+;; \[agent-diff-follow-mode] turns following on: each refresh then shows the newest change.
+;; \[agent-diff-toggle-reviewed] marks the hunk at point reviewed, \[agent-diff-toggle-reviewed-file] the whole file; a reviewed
+;; hunk is dimmed until it changes again, and the header counts them.
+;; The latest edits at the top include changes no agent logged, such
+;; as a shell command's or your own.
+;;
+;; `agent-diff-track-mode' follows every repository's edit log in the
+;; background, diff buffer or not, and counts what each agent changed
+;; this turn and this session, in the files it edited:
+;; `agent-diff-pane-totals' and `agent-diff-agent-totals' give them, and
+;; `agent-diff-totals-changed-hook' runs when they change.
+;;
+;; Files with more than `agent-diff-collapse-lines' changed lines, or
+;; whose name matches `agent-diff-collapse-regexps', are folded to their
+;; heading; TAB on the heading unfolds them.  The header line counts the
+;; lines added and removed and the files changed.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'diff-mode)
+(require 'filenotify)
+(require 'color)
+
+(defgroup agent-diff nil
+  "A live diff of a repository while agents write code."
+  :group 'tools
+  :prefix "agent-diff-")
+
+(defcustom agent-diff-collapse-lines 400
+  "Fold a file whose diff has more changed lines than this."
+  :type 'natnum)
+
+(defcustom agent-diff-collapse-regexps
+  '("\\(?:\\`\\|/\\)[^/]*\\.lock\\'" "\\(?:\\`\\|/\\)package-lock\\.json\\'"
+    "\\(?:\\`\\|/\\)pnpm-lock\\.yaml\\'" "\\(?:\\`\\|/\\)go\\.sum\\'"
+    "\\.min\\.\\(?:js\\|css\\)\\'" "\\.map\\'")
+  "Fold a file whose name matches one of these regexps."
+  :type '(repeat regexp))
+
+(defcustom agent-diff-git-program "git"
+  "The git executable."
+  :type 'string)
+
+(defcustom agent-diff-fswatch-program "fswatch"
+  "The fswatch executable, or nil not to watch the working tree.
+Without it the buffer still follows agents' edits through their log."
+  :type '(choice string (const :tag "Do not watch" nil)))
+
+(defcustom agent-diff-fade-seconds 4.0
+  "How long the highlight of a new or changed hunk takes to fade.
+Zero or nil turns the highlight off."
+  :type '(choice (const :tag "No highlight" nil) number)
+  :group 'agent-diff)
+
+(defcustom agent-diff-delay 0.15
+  "Seconds to wait after a change before diffing, to take a burst at once."
+  :type 'number)
+
+(defcustom agent-diff-log-directory
+  (expand-file-name "agent-diff" (or (getenv "XDG_STATE_HOME") "~/.local/state"))
+  "Where agents' hooks log the files they edit, one file per repository.
+A repository's log is named after its root with each / as !, plus
+\".jsonl\"; each line is a JSON object with at least \"path\"."
+  :type 'directory)
+
+(defcustom agent-diff-watch-excludes-max 200
+  "Pass at most this many ignored paths to fswatch to leave out."
+  :type 'natnum)
+
+(defface agent-diff-added '((t :inherit diff-added :background unspecified))
+  "Face of the added-lines count."
+  :group 'agent-diff)
+
+(defface agent-diff-removed '((t :inherit diff-removed :background unspecified))
+  "Face of the removed-lines count."
+  :group 'agent-diff)
+
+(defface agent-diff-agent '((t :inherit font-lock-keyword-face))
+  "Face of agent names."
+  :group 'agent-diff)
+
+(defface agent-diff-recent '((t :inherit shadow))
+  "Face of the latest edits at the top of the buffer."
+  :group 'agent-diff)
+
+(defface agent-diff-file-heading '((t :inherit (bold diff-file-header) :extend t))
+  "Face of a file's heading: a band across the window."
+  :group 'agent-diff)
+
+(defface agent-diff-tag '((t :inherit shadow :weight normal))
+  "Face of the notes in a file's heading: new file, renamed, staged."
+  :group 'agent-diff)
+
+(defface agent-diff-staged '((t :inherit font-lock-constant-face))
+  "Face of the note that a file is staged."
+  :group 'agent-diff)
+
+(defface agent-diff-fresh '((t :inherit highlight))
+  "Face a new or changed hunk is highlighted with; only its background
+is used, and it fades into the default background."
+  :group 'agent-diff)
+
+(defface agent-diff-reviewed '((t :inherit shadow))
+  "Face of a hunk you marked reviewed."
+  :group 'agent-diff)
+
+(defface agent-diff-folded '((t :inherit bold :inverse-video t))
+  "Face of the note on a folded file's heading.
+It stands out: a folded file hides changes the totals count."
+  :group 'agent-diff)
+
+;;;; State
+
+(defvar-local agent-diff--root nil
+  "The repository this buffer shows, a directory name.")
+
+(defvar-local agent-diff--process nil
+  "The refresh running now, or nil.")
+
+(defvar-local agent-diff--again nil
+  "Non-nil when another refresh was asked for while one ran.")
+
+(defvar-local agent-diff--files nil
+  "The files of the last diff, a list of plists.
+Each has :path, :added, :removed and :text (its part of the diff).")
+
+(defvar-local agent-diff--expanded nil
+  "Paths of big or generated files you unfolded.")
+
+(defvar-local agent-diff--collapsed nil
+  "Paths of files you folded.")
+
+(defvar-local agent-diff--hidden nil
+  "The hunks you folded: a hash table of their keys.
+A hunk that changes has a new key, so it shows again.")
+
+(defvar-local agent-diff--updated nil
+  "When the buffer last changed, as a float time.")
+
+(defvar-local agent-diff--error nil
+  "The last refresh's error message, or nil.")
+
+(defvar-local agent-diff--watcher nil
+  "The fswatch process watching the repository, or nil.")
+
+(defvar-local agent-diff--timer nil
+  "The timer of a refresh waiting for `agent-diff-delay' to pass.")
+
+(defvar-local agent-diff--stale nil
+  "Non-nil when something changed while the buffer was not on screen.")
+
+(defvar-local agent-diff--key nil
+  "The name of the repository's edit log, without its extension.")
+
+(defvar-local agent-diff--all nil
+  "Every file of the last diff; `agent-diff--files' is what is shown.")
+
+(defvar-local agent-diff--baseline 'head
+  "The baseline shown: `head', `turn' or `session'.")
+
+(defvar-local agent-diff--stats nil
+  "Totals against each baseline: an alist of (BASELINE ADDED REMOVED FILES).
+A baseline whose snapshot is missing maps to nil.")
+
+(defvar-local agent-diff--seen nil
+  "The hunks of the last render: a hash table of their keys, or nil.
+Nil means the next render is a first one, and nothing in it is new.")
+
+(defvar-local agent-diff--seen-lines nil
+  "The changed lines of the last render: path to a hash table of line to
+how many times it occurs.  What a refresh adds to these is what flashes.")
+
+(defvar-local agent-diff--reviewed nil
+  "The hunks you marked reviewed: a hash table of their keys.")
+
+(defvar-local agent-diff--follow nil
+  "Non-nil to show the newest change after each refresh.")
+
+(defvar-local agent-diff--index nil
+  "What is staged: a hash table of path to `staged' or `partly'.")
+
+(defvar-local agent-diff--head-time nil
+  "When HEAD was committed, in epoch seconds.")
+
+(defvar-local agent-diff--agents nil
+  "Agents seen in the edit log: a hash table of session id to plist.
+The plist has :session, :name, :pane, :session-tree, :session-at,
+:turn-tree, :turn-at and :edits, a hash table of path to the time of
+its last edit.")
+
+(defvar-local agent-diff--log-offset 0
+  "How many bytes of the edit log have been read.")
+
+(defvar-local agent-diff--log-inode nil
+  "The inode of the edit log when it was read: a trim makes a new file.")
+
+(defvar-local agent-diff--last-editor nil
+  "The session id of the agent that edited the repository last.")
+
+(defvar-local agent-diff--pinned nil
+  "The session id of the agent you picked, or nil to follow the last editor.")
+
+(defvar-local agent-diff--only nil
+  "Non-nil to show only the active agent's files.")
+
+(defvar-local agent-diff--recent nil
+  "The latest edits, newest first: plists from the log.")
+
+(defconst agent-diff-recent-count 3
+  "How many of the latest edits are listed at the top.")
+
+(defvar agent-diff-track-mode)
+
+(defvar agent-diff--log-watch nil
+  "What watches `agent-diff-log-directory', or nil.
+An fswatch process when there is one: on macOS `file-notify' (kqueue)
+does not see a line appended to a file that is already there.
+Otherwise a `file-notify' descriptor.")
+
+;;;; git
+
+(defconst agent-diff--empty-tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+  "The id of git's empty tree: the base of a repository with no commit.")
+
+(defun agent-diff-root (&optional dir)
+  "Return the root of the git repository holding DIR, or nil."
+  (let ((default-directory (or dir default-directory)))
+    (when-let* ((top (ignore-errors
+                       (car (process-lines agent-diff-git-program
+                                           "rev-parse" "--show-toplevel")))))
+      (file-name-as-directory top))))
+
+(defun agent-diff--snapshot-script ()
+  "Return the start of a script that snapshots the working tree.
+It leaves the snapshot's tree in $tree and HEAD's in $head."
+  (concat
+   "set -e\n"
+   "tmp=$(mktemp -d \"${TMPDIR:-/tmp}/agent-diff.XXXXXX\")\n"
+   "trap 'rm -rf \"$tmp\"' EXIT\n"
+   "gd=$(\"$GIT\" rev-parse --absolute-git-dir)\n"
+   ;; A copy of the real index keeps the stat cache: only changed files
+   ;; are hashed again.
+   "[ -f \"$gd/index\" ] && cp \"$gd/index\" \"$tmp/index\"\n"
+   "export GIT_INDEX_FILE=\"$tmp/index\"\n"
+   "\"$GIT\" add -A >/dev/null 2>&1 || true\n"
+   "tree=$(\"$GIT\" write-tree)\n"
+   "head=$(\"$GIT\" rev-parse -q --verify HEAD^{tree} || echo " agent-diff--empty-tree ")\n"
+   "unset GIT_INDEX_FILE\n"))
+
+(defun agent-diff--script ()
+  "Return the shell script that prints the diff of HEAD and the working tree.
+It runs at the repository root with the git executable in $GIT."
+  (concat
+   (agent-diff--snapshot-script)
+   "echo \"agent-diff-head-time $(\"$GIT\" log -1 --format=%ct 2>/dev/null || echo 0)\"\n"
+   ;; The real index against HEAD, and the working tree against it.
+   "\"$GIT\" -c core.quotepath=off diff --cached --name-only 2>/dev/null | sed 's/^/agent-diff-staged /'\n"
+   "\"$GIT\" -c core.quotepath=off diff --name-only 2>/dev/null | sed 's/^/agent-diff-unstaged /'\n"
+   ;; AGENT_DIFF_STATS is NAME=TREE ...: count each, cheaply, by numstat.
+   "for s in $AGENT_DIFF_STATS; do\n"
+   "  name=${s%%=*}; ref=${s#*=}; [ \"$ref\" = HEAD ] && ref=$head\n"
+   "  if \"$GIT\" cat-file -e \"$ref^{tree}\" 2>/dev/null; then\n"
+   "    \"$GIT\" diff --numstat -M \"$ref\" \"$tree\" | awk -v n=\"$name\""
+   " '{a+=$1; r+=$2; f++} END {print \"agent-diff-stat\", n, a+0, r+0, f+0}'\n"
+   "  else echo \"agent-diff-stat $name ?\"; fi\n"
+   "done\n"
+   "base=${AGENT_DIFF_BASE:-HEAD}; [ \"$base\" = HEAD ] && base=$head\n"
+   "\"$GIT\" cat-file -e \"$base^{tree}\" 2>/dev/null ||"
+   " { echo \"snapshot $base is gone (git gc?)\" >&2; exit 3; }\n"
+   "exec \"$GIT\" -c core.quotepath=off -c diff.noprefix=false diff --no-color --no-ext-diff"
+   " -M --src-prefix=a/ --dst-prefix=b/ \"$base\" \"$tree\"\n"))
+
+(defun agent-diff--parse-preamble (output)
+  "Read the totals and HEAD's time from the lines OUTPUT starts with.
+Set `agent-diff--stats' and `agent-diff--head-time'."
+  (let ((index (make-hash-table :test #'equal)) stats unstaged)
+    (with-temp-buffer
+      (insert output)
+      (goto-char (point-min))
+      (while (looking-at "agent-diff-\\(stat\\|head-time\\|staged\\|unstaged\\) \\(.*\\)$")
+        (let* ((kind (match-string 1)) (rest (match-string 2))
+               (fields (split-string rest " ")))
+          (pcase kind
+            ("head-time" (setq agent-diff--head-time (string-to-number (car fields))))
+            ("staged" (puthash rest 'staged index))
+            ("unstaged" (push rest unstaged))
+            (_ (push (cons (intern (car fields))
+                           (and (not (equal (cadr fields) "?"))
+                                (mapcar #'string-to-number (cdr fields))))
+                     stats))))
+        (forward-line 1)))
+    (dolist (path unstaged)
+      (when (gethash path index) (puthash path 'partly index)))
+    (setq agent-diff--index index
+          agent-diff--stats stats)))
+
+;;;; Parsing
+
+(defun agent-diff--count (text)
+  "Return (ADDED . REMOVED), the changed lines in the diff TEXT of one file."
+  (let ((added 0) (removed 0))
+    (with-temp-buffer
+      (insert text)
+      (goto-char (point-min))
+      ;; Past the file's header, at the first hunk.
+      (when (re-search-forward "^@@" nil t)
+        (beginning-of-line)
+        (while (not (eobp))
+          (pcase (char-after)
+            (?+ (cl-incf added))
+            (?- (cl-incf removed)))
+          (forward-line 1))))
+    (cons added removed)))
+
+(defun agent-diff--path (header)
+  "Return the path of the file whose diff begins with HEADER."
+  (cond
+   ((string-match "^\\+\\+\\+ b/\\(.*\\)$" header) (match-string 1 header))
+   ((string-match "^--- a/\\(.*\\)$" header) (match-string 1 header))
+   ((string-match "^rename to \\(.*\\)$" header) (match-string 1 header))
+   ((string-match "\\`diff --git a/.* b/\\(.*\\)$" header) (match-string 1 header))
+   (t "?")))
+
+(defun agent-diff-parse (output)
+  "Split the diff OUTPUT into a list of file plists.
+Each has :path, :added, :removed and :text."
+  (let (files)
+    (with-temp-buffer
+      (insert output)
+      (goto-char (point-min))
+      (let ((starts nil))
+        (while (re-search-forward "^diff --git " nil t)
+          (push (match-beginning 0) starts))
+        (setq starts (nreverse starts))
+        (while starts
+          (let* ((beg (car starts))
+                 (end (or (cadr starts) (point-max)))
+                 (text (buffer-substring-no-properties beg end))
+                 (counts (agent-diff--count text)))
+            (unless (string-suffix-p "\n" text) (setq text (concat text "\n")))
+            (push (list :path (agent-diff--path text) :added (car counts)
+                        :removed (cdr counts) :text text)
+                  files))
+          (setq starts (cdr starts)))))
+    (nreverse files)))
+
+;;;; Rendering
+
+(defun agent-diff--fold-reason (file)
+  "Return why FILE folds: a short phrase, or nil when it does not."
+  (let ((path (plist-get file :path))
+        (lines (+ (plist-get file :added) (plist-get file :removed))))
+    (cond ((seq-some (lambda (re) (string-match-p re path)) agent-diff-collapse-regexps)
+           "a generated file")
+          ((> lines agent-diff-collapse-lines)
+           (format "over %d" agent-diff-collapse-lines)))))
+
+(defun agent-diff--folded-p (file)
+  "Return non-nil when FILE is shown folded: you folded it, or it is big
+or generated and you have not unfolded it.  Both are remembered by
+path, across refreshes."
+  (let ((path (plist-get file :path)))
+    (or (and (member path agent-diff--collapsed) t)
+        (and (not (member path agent-diff--expanded))
+             (agent-diff--fold-reason file)
+             t))))
+
+(defun agent-diff--hunk-hidden-p (key)
+  "Return non-nil when the hunk whose key is KEY is folded."
+  (and agent-diff--hidden (gethash key agent-diff--hidden)))
+
+(defun agent-diff--file-text (file)
+  "Return the text of FILE's hunks, below its heading.
+Nothing when it is folded; a folded hunk is its @@ line alone.  git's
+header lines (index, ---, +++) are not shown: the heading says what
+they do, and staging builds its patches from the diff itself."
+  (let ((parts (agent-diff--hunks (plist-get file :text))))
+    (if (agent-diff--folded-p file)
+        ""
+      (concat (mapconcat (lambda (pair)
+                           (let ((hunk (car pair)))
+                             (if (agent-diff--hunk-hidden-p (cdr pair))
+                                 (substring hunk 0 (1+ (or (string-search "\n" hunk)
+                                                           (1- (length hunk)))))
+                               hunk)))
+                         (cl-mapcar #'cons (cdr parts) (agent-diff--file-keys file))
+                         "")))))
+
+(defun agent-diff--lock-faces (string)
+  "Copy STRING's `face' properties to `font-lock-face'; return STRING.
+diff-mode's font lock would clear plain faces in the buffer."
+  (let ((i 0) (n (length string)))
+    (while (< i n)
+      (let ((next (next-single-property-change i 'face string n)))
+        (when-let* ((face (get-text-property i 'face string)))
+          (put-text-property i next 'font-lock-face face string))
+        (setq i next)))
+    string))
+
+(defun agent-diff--baseline-name ()
+  "Return the name of the baseline shown."
+  (pcase agent-diff--baseline ('head "HEAD") (b (symbol-name b))))
+
+(defun agent-diff--recent-text ()
+  "Return the block of the latest edits, or \"\" when there are none.
+Always `agent-diff-recent-count' lines, and clock times rather than
+ages: it changes only when an edit comes in."
+  (if (null agent-diff--recent)
+      ""
+    (concat
+     (mapconcat
+      (lambda (i)
+        (let ((e (nth i agent-diff--recent)))
+          (propertize
+           (if (null e) "  ·\n"
+             (format "  %s  %-6s %s  %s\n"
+                     (format-time-string "%H:%M:%S" (plist-get e :at))
+                     (or (plist-get e :tool) "")
+                     (plist-get e :path)
+                     (if (plist-get e :session)
+                         (agent-diff--agent-label (plist-get e :session))
+                       "")))
+           'font-lock-face 'agent-diff-recent)))
+      (number-sequence 0 (1- agent-diff-recent-count)) "")
+     "\n")))
+
+(defun agent-diff--headings ()
+  "Return the files in the buffer, in order: a list of (PATH BEG END).
+BEG is where the heading starts, END where the next one does."
+  (let (starts (pos (point-min)))
+    (while (setq pos (text-property-not-all pos (point-max) 'agent-diff-file nil))
+      (push (cons (get-text-property pos 'agent-diff-file) pos) starts)
+      (setq pos (or (next-single-property-change pos 'agent-diff-file) (point-max))))
+    (let ((end (point-max)) out)
+      (dolist (start starts)            ; last first
+        (push (list (car start) (cdr start) end) out)
+        (setq end (cdr start)))
+      out)))
+
+(defun agent-diff--heading-at (pos)
+  "Return (PATH BEG END) of the file whose section holds POS, or nil."
+  (seq-find (lambda (h) (and (>= pos (nth 1 h)) (< pos (nth 2 h)))) (agent-diff--headings)))
+
+(defun agent-diff--text (files)
+  "Return the buffer text for FILES."
+  (concat
+   (agent-diff--recent-text)
+   (cond (files (let ((first t))
+                  (mapconcat (lambda (file)
+                               (prog1 (concat (if first "" "\n")
+                                              (agent-diff--heading file)
+                                              (agent-diff--file-text file))
+                                 (setq first nil)))
+                             files "")))
+         (agent-diff--only
+          (format "No changes by %s against %s.\n"
+                  (agent-diff--agent-label (agent-diff--active)) (agent-diff--baseline-name)))
+         (t (format "No changes against %s.\n" (agent-diff--baseline-name))))))
+
+(defvar-local agent-diff--synced nil
+  "The text whose properties the buffer was last given.")
+
+(defconst agent-diff--own-properties '(agent-diff-file font-lock-face)
+  "The text properties the buffer's text carries from `agent-diff--text'.")
+
+(defun agent-diff--sync-properties (text)
+  "Give the buffer TEXT's own properties; the characters are TEXT's already.
+`replace-buffer-contents' keeps every character it can, old properties
+and all, so a heading's properties end up scattered over what replaced
+it.  This puts them back where they belong, changing no character."
+  (with-silent-modifications
+    (remove-list-of-text-properties (point-min) (point-max) agent-diff--own-properties)
+    (let ((i 0) (n (length text)))
+      (while (< i n)
+        (let ((next (next-property-change i text n)))
+          (dolist (prop agent-diff--own-properties)
+            (when-let* ((value (get-text-property i prop text)))
+              (put-text-property (+ (point-min) i) (+ (point-min) next) prop value)))
+          (setq i next))))))
+
+(defun agent-diff--replace (text)
+  "Make the buffer's text TEXT, changing only what differs.
+Point, the windows' starts and points, and marks stay with the text
+they were in when that text is unchanged."
+  (let ((inhibit-read-only t)
+        (src (generate-new-buffer " *agent-diff-new*" t)))
+    (unwind-protect
+        (progn
+          (with-current-buffer src (insert text))
+          ;; The common head and tail cost nothing to skip; the diff
+          ;; algorithm only sees what lies between them.
+          (let* ((old-len (buffer-size))
+                 (new-len (length text))
+                 (head (let ((cmp (compare-buffer-substrings
+                                   nil (point-min) (point-max) src 1 (1+ new-len))))
+                         (if (zerop cmp) (1+ old-len) (1- (abs cmp)))))
+                 (tail 0))
+            (when (or (/= old-len new-len) (<= head old-len))
+              (while (and (< tail (- old-len head)) (< tail (- new-len head))
+                          (eq (char-before (- (point-max) tail))
+                              (aref text (- new-len tail 1))))
+                (cl-incf tail))
+              ;; Narrowing would pull point into the region: it is kept by
+              ;; a marker instead, which the replacement moves correctly.
+              (save-excursion
+                (save-restriction
+                  (narrow-to-region (+ (point-min) head) (- (point-max) tail))
+                  (with-current-buffer src
+                    (narrow-to-region (1+ head) (- (point-max) tail)))
+                  ;; 0.2 s at most: beyond that it replaces the region as
+                  ;; a whole, which is still right, only less gentle.
+                  (with-no-warnings ; obsolete in 31 for replace-region-contents,
+                                        ; whose arguments differ between 29 and 31.
+                    (replace-buffer-contents src 0.2 1000000)))))))
+      (kill-buffer src))))
+
+(defun agent-diff--file-tags (file)
+  "Return what FILE's header says beyond its changes, as short phrases."
+  (let ((text (car (agent-diff--hunks (plist-get file :text)))) tags)
+    (when (string-match-p "^new file mode" text) (push "new file" tags))
+    (when (string-match-p "^deleted file mode" text) (push "deleted" tags))
+    (when (string-match "^rename from \\(.*\\)$" text)
+      (push (concat "renamed from " (match-string 1 text)) tags))
+    (when (string-match-p "^old mode" text) (push "mode changed" tags))
+    (when (string-match-p "^Binary files" text) (push "binary" tags))
+    (nreverse tags)))
+
+(defun agent-diff--heading (file)
+  "Return FILE's heading line, newline included.
+The line carries the property `agent-diff-file', its path: that is how
+the buffer's files are found.  ▼ and ▶, not ▾ and ▸: these come from a
+fallback font here and make the line taller."
+  (let* ((path (plist-get file :path))
+         (folded (agent-diff--folded-p file))
+         (who (agent-diff--editors path))
+         (staged (and agent-diff--index (gethash path agent-diff--index)))
+         (tags (append (agent-diff--file-tags file)
+                       (pcase staged ('staged '("staged")) ('partly '("partly staged")))))
+         (lines (+ (plist-get file :added) (plist-get file :removed)))
+         (text (concat
+                (if folded "▶ " "▼ ")
+                path "  "
+                (propertize (format "+%d" (plist-get file :added)) 'face 'agent-diff-added)
+                " "
+                (propertize (format "−%d" (plist-get file :removed)) 'face 'agent-diff-removed)
+                (if tags (propertize (concat "  " (string-join tags " · ")) 'face 'agent-diff-tag) "")
+                (if who (concat "  " (mapconcat #'agent-diff--agent-label who ", ")) "")
+                (if folded
+                    (concat "  "
+                            (propertize
+                             (format " %d line%s folded%s · TAB "
+                                     lines (if (= lines 1) "" "s")
+                                     (if-let* ((reason (and (not (member path agent-diff--collapsed))
+                                                            (agent-diff--fold-reason file))))
+                                         (format " (%s)" reason)
+                                       ""))
+                             'face 'agent-diff-folded))
+                  "")
+                "\n")))
+    (add-face-text-property 0 (length text) 'agent-diff-file-heading t text)
+    (put-text-property 0 (length text) 'agent-diff-file path text)
+    (agent-diff--lock-faces text)))
+
+(defun agent-diff--decorate ()
+  "Mark each hunk ▼, or ▶ with what it hides when folded."
+  (remove-overlays (point-min) (point-max) 'agent-diff t)
+  (save-excursion
+    (pcase-dolist (`(,key ,beg ,_end) (agent-diff--buffer-hunks))
+      (let ((ov (make-overlay beg beg))
+            (hidden (agent-diff--hunk-hidden-p key)))
+        (overlay-put ov 'agent-diff t)
+        (overlay-put ov 'before-string (if hidden "▶ " "▼ "))
+        (when hidden
+          (let* ((body (substring key (1+ (string-search "\0" key))))
+                 (counts (agent-diff--count (concat "@@\n" (string-trim-left body "\n"))))
+                 (lines (+ (car counts) (cdr counts)))
+                 (eol (progn (goto-char beg) (line-end-position)))
+                 (note (make-overlay eol eol)))
+            (overlay-put note 'agent-diff t)
+            (overlay-put note 'after-string
+                         (propertize (format "  %d changed line%s folded (+%d −%d) · TAB"
+                                             lines (if (= lines 1) "" "s") (car counts) (cdr counts))
+                                     'face 'agent-diff-tag))))))))
+
+(defun agent-diff--render (files)
+  "Show FILES in the current buffer, changing as little as possible.
+With `agent-diff--only', only the active agent's files among them."
+  (setq agent-diff--all files)
+  (let* ((fresh (agent-diff--fresh-keys files))
+         (files (if agent-diff--only
+                    (let ((mine (agent-diff--edited-by (agent-diff--active))))
+                      (seq-filter (lambda (f) (member (plist-get f :path) mine)) files))
+                  files))
+         (text (agent-diff--text files)))
+    (setq agent-diff--files files)
+    (unless (equal text (buffer-substring-no-properties (point-min) (point-max)))
+      (agent-diff--replace text)
+      (setq agent-diff--updated (float-time))
+      (setq agent-diff--synced nil))
+    ;; Only when something changed: it counts as a modification.
+    (unless (equal-including-properties text agent-diff--synced)
+      (agent-diff--sync-properties text)
+      (setq agent-diff--synced text))
+    (agent-diff--decorate)
+    (agent-diff--mark-reviewed)
+    (agent-diff--show-fresh fresh)
+    (force-mode-line-update)))
+
+;;;; Hunks: new, followed, reviewed
+
+(defun agent-diff--key (path body)
+  "Return the key of the hunk of PATH whose lines, past its @@ line, are BODY.
+Without the @@ line it survives a change above it that moves it."
+  (concat path "\0" body))
+
+(defun agent-diff--file-keys (file)
+  "Return the keys of FILE's hunks."
+  (mapcar (lambda (hunk)
+            (agent-diff--key (plist-get file :path)
+                             (substring hunk (or (string-search "\n" hunk) (length hunk)))))
+          (cdr (agent-diff--hunks (plist-get file :text)))))
+
+(defun agent-diff--buffer-hunks ()
+  "Return the hunks shown in the buffer: a list of (KEY BEG END).
+The keys come from the diff, not the buffer, where a folded hunk is its
+@@ line alone."
+  (let (hunks)
+    (save-excursion
+      (pcase-dolist (`(,path ,beg ,end) (agent-diff--headings))
+        (let ((keys (when-let* ((file (agent-diff--file-named path)))
+                      (agent-diff--file-keys file))))
+          (goto-char beg)
+          (while (re-search-forward "^@@" end t)
+            (let ((hunk-beg (match-beginning 0))
+                  (hunk-end (save-excursion
+                              (end-of-line)
+                              (if (re-search-forward "^@@" end t) (match-beginning 0) end)))
+                  (key (pop keys)))
+              (when key (push (list key hunk-beg hunk-end) hunks)))))))
+    (nreverse hunks)))
+
+(defun agent-diff--file-named (path)
+  "Return the file plist shown for PATH, or nil."
+  (seq-find (lambda (f) (equal (plist-get f :path) path)) agent-diff--files))
+
+(defun agent-diff--changed-lines (file)
+  "Return FILE's + and - lines: a hash table of line to its count."
+  (let ((counts (make-hash-table :test #'equal)))
+    (dolist (hunk (cdr (agent-diff--hunks (plist-get file :text))))
+      (dolist (line (cdr (split-string hunk "\n")))
+        (when (and (> (length line) 0) (memq (aref line 0) '(?+ ?-)))
+          (puthash line (1+ (gethash line counts 0)) counts))))
+    counts))
+
+(defun agent-diff--fresh-keys (files)
+  "Note the hunks of FILES; return what is new in those that changed.
+That is an alist of path to a hash table of + and - lines to how many
+of each are new: lines, not hunks, since a new file is a single hunk
+and a one-line edit to it would light all of it.  Files that changed
+with no agent's edit logged go into the latest edits."
+  (let ((seen (make-hash-table :test #'equal))
+        (lines (make-hash-table :test #'equal))
+        fresh fresh-paths)
+    (dolist (file files)
+      (dolist (key (agent-diff--file-keys file))
+        (puthash key t seen)
+        (when (and agent-diff--seen (not (gethash key agent-diff--seen)))
+          (cl-pushnew (plist-get file :path) fresh-paths :test #'equal))))
+    (dolist (file files)
+      (let* ((path (plist-get file :path))
+             (now (agent-diff--changed-lines file))
+             (before (and agent-diff--seen-lines (gethash path agent-diff--seen-lines))))
+        (puthash path now lines)
+        (when (member path fresh-paths)
+          (let ((new (make-hash-table :test #'equal)))
+            (maphash (lambda (line n)
+                       (let ((extra (- n (if before (gethash line before 0) 0))))
+                         (when (> extra 0) (puthash line extra new))))
+                     now)
+            (when (> (hash-table-count new) 0)
+              (push (cons path new) fresh))))))
+    (setq agent-diff--seen seen
+          agent-diff--seen-lines lines)
+    (when agent-diff--hidden
+      ;; So are folded ones: a changed hunk shows again.
+      (maphash (lambda (key _) (unless (gethash key seen) (remhash key agent-diff--hidden)))
+               agent-diff--hidden))
+    (when agent-diff--reviewed
+      ;; Reviewed hunks that are gone, or changed, are forgotten.
+      (maphash (lambda (key _) (unless (gethash key seen) (remhash key agent-diff--reviewed)))
+               agent-diff--reviewed))
+    (let ((now (float-time)))
+      (dolist (path fresh-paths)
+        (unless (agent-diff--logged-recently path now)
+          (push (list :at now :path path :tool "change") agent-diff--recent)
+          (setq agent-diff--recent (seq-take agent-diff--recent agent-diff-recent-count)))))
+    fresh))
+
+(defun agent-diff--logged-recently (path now)
+  "Return non-nil when an agent's edit of PATH was logged lately, before NOW."
+  (let (found)
+    (when agent-diff--agents
+      (maphash (lambda (_sid a)
+                 (when-let* ((at (gethash path (plist-get a :edits))))
+                   (when (> at (- now 10)) (setq found t))))
+               agent-diff--agents))
+    found))
+
+(defun agent-diff--show-fresh (fresh)
+  "Highlight the new lines FRESH names, fading; follow the first.
+FRESH is what `agent-diff--fresh-keys' returns."
+  (when fresh
+    (let (spans)
+      (save-excursion
+        (pcase-dolist (`(,path ,beg ,end) (agent-diff--headings))
+          (when-let* ((new (cdr (assoc path fresh))))
+            (goto-char beg)
+            (forward-line 1)
+            (while (< (point) end)
+              (let* ((bol (point))
+                     (eol (line-end-position))
+                     (line (buffer-substring-no-properties bol eol))
+                     (n (gethash line new 0)))
+                (when (and (> n 0) (memq (char-after bol) '(?+ ?-)))
+                  (puthash line (1- n) new)
+                  ;; Next to the previous one: the same span.
+                  (if (and spans (= (cdar spans) bol))
+                      (setcdr (car spans) (min (1+ eol) (point-max)))
+                    (push (cons bol (min (1+ eol) (point-max))) spans))))
+              (forward-line 1)))))
+      (setq spans (nreverse spans))
+      (when (and spans agent-diff-fade-seconds (> agent-diff-fade-seconds 0))
+        (agent-diff--fade
+         (mapcar (lambda (span)
+                   ;; Text inserted at either end stays out of it.
+                   (let ((ov (make-overlay (car span) (cdr span) nil t nil)))
+                     (overlay-put ov 'agent-diff-fresh t)
+                     (overlay-put ov 'priority -10)
+                     ov))
+                 spans)
+         0))
+      (when (and agent-diff--follow spans)
+        ;; The hunk holding the first new line.
+        (let ((pos (save-excursion
+                     (goto-char (caar spans))
+                     (if (re-search-backward "^@@" nil t) (point) (caar spans)))))
+          (dolist (w (get-buffer-window-list (current-buffer) nil t))
+            (set-window-point w pos)
+            (unless (pos-visible-in-window-p pos w)
+              (set-window-start w (save-excursion (goto-char pos) (forward-line -2) (point)))))
+          (goto-char pos))))))
+
+(defconst agent-diff--fade-steps 12
+  "In how many steps the highlight fades.")
+
+(defun agent-diff--fade (overlays step)
+  "Give OVERLAYS their background for STEP of the fade; plan the next."
+  ;; One whose text went away is empty: delete it, not just drop it.
+  (setq overlays (seq-filter (lambda (ov)
+                               (or (and (overlay-buffer ov)
+                                        (< (overlay-start ov) (overlay-end ov)))
+                                   (progn (delete-overlay ov) nil)))
+                             overlays))
+  (if (or (null overlays) (>= step agent-diff--fade-steps))
+      (mapc #'delete-overlay overlays)
+    (let* ((from (color-name-to-rgb (or (face-background 'agent-diff-fresh nil t) "")))
+           (to (color-name-to-rgb (or (face-background 'default nil t) "")))
+           (alpha (- 1.0 (/ (float step) agent-diff--fade-steps)))
+           (color (if (and from to)
+                      (apply #'color-rgb-to-hex
+                             (append (cl-mapcar (lambda (a b) (+ (* alpha a) (* (- 1 alpha) b)))
+                                                from to)
+                                     '(2)))
+                    (face-background 'agent-diff-fresh nil t))))
+      (dolist (ov overlays)
+        (overlay-put ov 'face (and color (list :background color :extend t))))
+      (run-at-time (/ agent-diff-fade-seconds agent-diff--fade-steps) nil
+                   #'agent-diff--fade overlays (1+ step)))))
+
+(defun agent-diff--mark-reviewed ()
+  "Dim the hunks marked reviewed."
+  (remove-overlays (point-min) (point-max) 'agent-diff-reviewed t)
+  (when (and agent-diff--reviewed (> (hash-table-count agent-diff--reviewed) 0))
+    (pcase-dolist (`(,key ,beg ,end) (agent-diff--buffer-hunks))
+      (when (gethash key agent-diff--reviewed)
+        (let ((ov (make-overlay beg end))
+              (mark (make-overlay (save-excursion (goto-char beg) (line-end-position))
+                                  (save-excursion (goto-char beg) (line-end-position)))))
+          (overlay-put ov 'agent-diff-reviewed t)
+          (overlay-put ov 'face 'agent-diff-reviewed)
+          (overlay-put mark 'agent-diff-reviewed t)
+          (overlay-put mark 'after-string (propertize "  reviewed" 'face 'agent-diff-staged)))))))
+
+(defun agent-diff--reviewed-count ()
+  "Return (REVIEWED . ALL), counting the hunks shown."
+  (let ((all 0) (done 0))
+    (dolist (file agent-diff--files)
+      (dolist (key (agent-diff--file-keys file))
+        (cl-incf all)
+        (when (and agent-diff--reviewed (gethash key agent-diff--reviewed)) (cl-incf done))))
+    (cons done all)))
+
+(defun agent-diff--set-reviewed (keys)
+  "Mark KEYS reviewed, or unmark them all if they all are."
+  (unless agent-diff--reviewed
+    (setq agent-diff--reviewed (make-hash-table :test #'equal)))
+  (if (seq-every-p (lambda (k) (gethash k agent-diff--reviewed)) keys)
+      (dolist (k keys) (remhash k agent-diff--reviewed))
+    (dolist (k keys) (puthash k t agent-diff--reviewed)))
+  (agent-diff--mark-reviewed)
+  (force-mode-line-update))
+
+(defun agent-diff-toggle-reviewed ()
+  "Mark the hunk at point reviewed, or not, and go to the next hunk."
+  (interactive)
+  (let ((hunk (seq-find (lambda (h) (and (>= (point) (nth 1 h)) (< (point) (nth 2 h))))
+                        (agent-diff--buffer-hunks))))
+    (unless hunk (user-error "Not on a hunk"))
+    (agent-diff--set-reviewed (list (car hunk)))
+    (goto-char (nth 2 hunk))
+    (unless (looking-at "^@@") (ignore-errors (agent-diff-next-hunk)))))
+
+(defun agent-diff-toggle-reviewed-file ()
+  "Mark every hunk of the file at point reviewed, or none."
+  (interactive)
+  (let ((file (or (agent-diff--file-at-point) (user-error "Not on a file's diff"))))
+    (agent-diff--set-reviewed (agent-diff--file-keys file))))
+
+(defun agent-diff-follow-mode ()
+  "Turn following on or off: after each refresh, show the newest change."
+  (interactive)
+  (setq agent-diff--follow (not agent-diff--follow))
+  (force-mode-line-update)
+  (message "Following %s" (if agent-diff--follow "on" "off")))
+
+;;;; Totals and the header line
+
+(defun agent-diff-totals (&optional files)
+  "Return (ADDED REMOVED FILES) for FILES, by default the buffer's."
+  (let ((files (or files agent-diff--files)))
+    (list (apply #'+ (mapcar (lambda (f) (plist-get f :added)) files))
+          (apply #'+ (mapcar (lambda (f) (plist-get f :removed)) files))
+          (length files))))
+
+(defun agent-diff--age (time)
+  "Describe how long ago TIME was."
+  (let ((s (round (- (float-time) time))))
+    (cond ((< s 60) (format "%ds" s))
+          ((< s 3600) (format "%dm" (/ s 60)))
+          (t (format "%dh" (/ s 3600))))))
+
+(defun agent-diff--stat-text (baseline)
+  "Describe the totals against BASELINE for the header line."
+  (let* ((stat (assq baseline agent-diff--stats))
+         (name (pcase baseline ('head "HEAD") (b (symbol-name b))))
+         (text (concat name " "
+                       (if (cdr stat)
+                           (concat (propertize (format "+%d" (nth 1 stat)) 'face 'agent-diff-added)
+                                   " "
+                                   (propertize (format "−%d" (nth 2 stat)) 'face 'agent-diff-removed))
+                         (propertize "—" 'face 'shadow)))))
+    (if (eq baseline agent-diff--baseline)
+        (concat "[" (propertize name 'face 'bold) (substring text (length name)) "]")
+      text)))
+
+(defun agent-diff--header ()
+  "Return the header line."
+  (pcase-let ((`(,added ,removed ,n) (agent-diff-totals agent-diff--all)))
+    (ignore added removed)
+    (concat
+     " "
+     (mapconcat #'agent-diff--stat-text '(head turn session) "  ")
+     (format " · %d file%s" n (if (= n 1) "" "s"))
+     (let ((folded (seq-filter #'agent-diff--folded-p agent-diff--files)))
+       (if folded
+           (propertize (format " · %d folded (%d lines, S-TAB)" (length folded)
+                               (apply #'+ (mapcar (lambda (f) (+ (plist-get f :added)
+                                                                 (plist-get f :removed)))
+                                                  folded)))
+                       'face 'bold)
+         ""))
+     (if-let* ((active (agent-diff--active)))
+         (concat " · " (agent-diff--agent-label active)
+                 (if agent-diff--pinned " (picked)" "")
+                 (if agent-diff--only (format ", only its %d" (length agent-diff--files)) ""))
+       "")
+     (pcase-let ((`(,done . ,all) (agent-diff--reviewed-count)))
+       (if (> done 0) (format " · %d/%d reviewed" done all) ""))
+     (if agent-diff--follow " · following" "")
+     (if agent-diff--updated (format " · changed %s ago" (agent-diff--age agent-diff--updated)) "")
+     (if agent-diff--process " · …" "")
+     (if (or (null agent-diff-fswatch-program) (process-live-p agent-diff--watcher)) ""
+       (propertize " · not watching files (fswatch?)" 'face 'warning))
+     (if agent-diff--error (propertize (concat " · " agent-diff--error) 'face 'error) ""))))
+
+;;;; Refreshing
+
+(defun agent-diff--sentinel (proc _event)
+  "Render the diff PROC printed once it exits."
+  (unless (process-live-p proc)
+    (let* ((buffer (process-get proc 'agent-diff-buffer))
+           (out (process-buffer proc))
+           (errors (process-get proc 'agent-diff-errors))
+           (error-proc (and (buffer-live-p errors) (get-buffer-process errors))))
+      ;; What is left of stderr may arrive after the exit.
+      (when error-proc
+        (let ((deadline (+ (float-time) 0.5)))
+          (while (and (process-live-p error-proc) (< (float-time) deadline))
+            (accept-process-output error-proc 0.02))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (setq agent-diff--process nil)
+          (if (zerop (process-exit-status proc))
+              (progn
+                (setq agent-diff--error nil)
+                (let ((output (with-current-buffer out (buffer-string))))
+                  (agent-diff--parse-preamble output)
+                  (agent-diff--render (agent-diff-parse output))))
+            (setq agent-diff--error
+                  (let ((text (and (buffer-live-p errors)
+                                   (with-current-buffer errors
+                                     (string-trim (buffer-substring-no-properties
+                                                   (point-min) (min (point-max) 300)))))))
+                    (if (and text (not (string-empty-p text)))
+                        (car (last (split-string text "\n" t)))
+                      (format "git failed (exit %d)" (process-exit-status proc)))))
+            (force-mode-line-update))
+          (when agent-diff--again
+            (setq agent-diff--again nil)
+            (agent-diff-refresh))))
+      (when error-proc (delete-process error-proc))
+      (when (buffer-live-p errors) (kill-buffer errors))
+      (kill-buffer out))))
+
+(defun agent-diff-refresh (&optional buffer)
+  "Diff BUFFER's repository again, by default the current buffer's.
+While a refresh runs, one more is done once it ends."
+  (interactive)
+  (with-current-buffer (or buffer (current-buffer))
+    (if (process-live-p agent-diff--process)
+        (setq agent-diff--again t)
+      (agent-diff--read-log)
+      ;; The active agent may have no snapshot for the baseline shown (a
+      ;; new agent, a pick, a trimmed log): show HEAD, and say so, rather
+      ;; than HEAD's diff under the baseline's name.
+      (unless (agent-diff--base-tree agent-diff--baseline)
+        (setq agent-diff--baseline 'head
+              agent-diff--seen nil
+              agent-diff--seen-lines nil))
+      (let ((default-directory agent-diff--root)
+            (errors (generate-new-buffer " *agent-diff-errors*" t))
+            (process-environment
+             (append (list (concat "GIT=" agent-diff-git-program)
+                           (concat "AGENT_DIFF_BASE" "=" (agent-diff--base-tree agent-diff--baseline))
+                           (concat "AGENT_DIFF_STATS="
+                                   (mapconcat
+                                    (lambda (b) (format "%s=%s" b (agent-diff--base-tree b)))
+                                    (seq-filter #'agent-diff--base-tree '(head turn session))
+                                    " ")))
+                     process-environment)))
+        (setq agent-diff--process
+              (make-process
+               :name "agent-diff"
+               :buffer (generate-new-buffer " *agent-diff-output*" t)
+               ;; Apart: git's warnings would land in the diff.
+               :stderr errors
+               :command (list "sh" "-c" (agent-diff--script))
+               :coding 'utf-8-unix
+               :connection-type 'pipe
+               :noquery t
+               :sentinel #'agent-diff--sentinel))
+        (process-put agent-diff--process 'agent-diff-buffer (current-buffer))
+        (process-put agent-diff--process 'agent-diff-errors errors)
+        (force-mode-line-update)))))
+
+;;;; Agents and the edit log
+
+(defun agent-diff--note (entry)
+  "Take the edit log ENTRY, a plist, into `agent-diff--agents'."
+  (let* ((sid (or (plist-get entry :session) ""))
+         (event (or (plist-get entry :event) "edit"))
+         (a (or (gethash sid agent-diff--agents)
+                (list :session sid :edits (make-hash-table :test #'equal))))
+         (at (plist-get entry :at)))
+    (dolist (key '(:agent :pane))
+      (let ((v (plist-get entry key)))
+        (when (and (stringp v) (not (string-empty-p v)))
+          (setq a (plist-put a (if (eq key :agent) :name key) v)))))
+    (pcase event
+      ("session" (unless (plist-get a :session-tree)
+                   (setq a (plist-put (plist-put a :session-tree (plist-get entry :tree))
+                                      :session-at at))))
+      ("turn" (setq a (plist-put (plist-put a :turn-tree (plist-get entry :tree)) :turn-at at)))
+      (_ (when-let* ((path (plist-get entry :path)))
+           (puthash path at (plist-get a :edits))
+           (setq agent-diff--last-editor sid)
+           (push entry agent-diff--recent)
+           (setq agent-diff--recent (seq-take agent-diff--recent agent-diff-recent-count)))))
+    (puthash sid a agent-diff--agents)))
+
+(defun agent-diff--read-log ()
+  "Read what the edit log gained since the last time."
+  (unless agent-diff--agents
+    (setq agent-diff--agents (make-hash-table :test #'equal)))
+  (let* ((file (agent-diff-log-file agent-diff--root))
+         (attributes (file-attributes file))
+         (size (file-attribute-size attributes))
+         (inode (file-attribute-inode-number attributes)))
+    (when size
+      (when (or (< size agent-diff--log-offset)
+                (and agent-diff--log-inode (not (equal inode agent-diff--log-inode))))
+        ;; Trimmed: read it all again.
+        (clrhash agent-diff--agents)
+        (setq agent-diff--log-offset 0 agent-diff--recent nil agent-diff--last-editor nil))
+      (setq agent-diff--log-inode inode)
+      (when (> size agent-diff--log-offset)
+        (let ((offset agent-diff--log-offset) entries read)
+          ;; The buffer-local state is this buffer's: read in a temporary
+          ;; buffer, take the entries in here.
+          (with-temp-buffer
+            (set-buffer-multibyte nil)
+            (insert-file-contents-literally file nil offset size)
+            (goto-char (point-min))
+            ;; Whole lines only: a line being written is read next time.
+            (while (search-forward "\n" nil t)
+              (let ((line (decode-coding-string
+                           (buffer-substring (line-beginning-position 0) (1- (point))) 'utf-8)))
+                (when-let* ((entry (ignore-errors
+                                     (json-parse-string line :object-type 'plist
+                                                        :null-object nil :false-object nil))))
+                  (push entry entries))))
+            (setq read (1- (point))))
+          (setq agent-diff--log-offset (+ offset read))
+          (mapc #'agent-diff--note (nreverse entries)))))))
+
+(defun agent-diff--active ()
+  "Return the session id of the active agent, or nil."
+  (or agent-diff--pinned agent-diff--last-editor))
+
+(defun agent-diff--agent (sid)
+  "Return the plist of the agent with session id SID, or nil."
+  (and sid agent-diff--agents (gethash sid agent-diff--agents)))
+
+(defun agent-diff--agent-label (sid)
+  "Return how to show the agent with session id SID."
+  (let ((a (agent-diff--agent sid)))
+    (propertize (or (plist-get a :name)
+                    (and sid (> (length sid) 0) (concat "claude " (substring sid 0 (min 8 (length sid)))))
+                    "?")
+                'face 'agent-diff-agent)))
+
+(defun agent-diff--base-tree (baseline)
+  "Return what to diff against for BASELINE: \"HEAD\" or a tree, or nil."
+  (pcase baseline
+    ('head "HEAD")
+    ('turn (plist-get (agent-diff--agent (agent-diff--active)) :turn-tree))
+    ('session (plist-get (agent-diff--agent (agent-diff--active)) :session-tree))))
+
+(defun agent-diff--since ()
+  "Return the time the shown baseline starts at, in epoch seconds."
+  (pcase agent-diff--baseline
+    ('head (or agent-diff--head-time 0))
+    ('turn (or (plist-get (agent-diff--agent (agent-diff--active)) :turn-at) 0))
+    ('session (or (plist-get (agent-diff--agent (agent-diff--active)) :session-at) 0))))
+
+(defun agent-diff--edited-by (sid)
+  "Return the paths the agent SID edited since the baseline."
+  (when-let* ((edits (plist-get (agent-diff--agent sid) :edits)))
+    (let ((since (agent-diff--since)) paths)
+      (maphash (lambda (path at) (when (>= at since) (push path paths))) edits)
+      paths)))
+
+(defun agent-diff--editors (path)
+  "Return the session ids of the agents that edited PATH since the baseline."
+  (let ((since (agent-diff--since)) who)
+    (when agent-diff--agents
+      (maphash (lambda (sid a)
+                 (when-let* ((at (gethash path (plist-get a :edits))))
+                   (when (>= at since) (push sid who))))
+               agent-diff--agents))
+    (sort who #'string<)))
+
+;;;; Watching
+
+(defun agent-diff--changed (buffer)
+  "Note a change in BUFFER's repository: refresh soon, or once shown."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (if (not (get-buffer-window buffer 'visible))
+          (setq agent-diff--stale t)
+        (unless (timerp agent-diff--timer)
+          (setq agent-diff--timer
+                (run-at-time agent-diff-delay nil #'agent-diff--fire buffer)))))))
+
+(defun agent-diff--fire (buffer)
+  "Refresh BUFFER now that `agent-diff-delay' has passed."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq agent-diff--timer nil
+            agent-diff--stale nil)
+      (agent-diff-refresh))))
+
+(defun agent-diff--on-shown (&rest _)
+  "Refresh the stale diff buffers that have come on screen."
+  (dolist (buffer (agent-diff--buffers))
+    (when (and (buffer-local-value 'agent-diff--stale buffer)
+               (get-buffer-window buffer 'visible))
+      (agent-diff--changed buffer))))
+
+(defun agent-diff--buffers ()
+  "Return the live diff buffers."
+  (seq-filter (lambda (b) (eq (buffer-local-value 'major-mode b) 'agent-diff-mode))
+              (buffer-list)))
+
+(defun agent-diff--ere-quote (string)
+  "Quote STRING for a POSIX extended regexp, which fswatch -E uses."
+  (replace-regexp-in-string "[].[()*+?{}|^$\\\\]" "\\\\\\&" string))
+
+(defun agent-diff--ignored (root)
+  "Return fswatch exclude regexps for the paths git ignores under ROOT.
+Whole ignored directories come first; there are at most
+`agent-diff-watch-excludes-max' of them."
+  (let* ((default-directory root)
+         (paths (ignore-errors
+                  (process-lines agent-diff-git-program "ls-files" "--others" "--ignored"
+                                 "--exclude-standard" "--directory" "--no-empty-directory")))
+         (sorted (append (seq-filter (lambda (p) (string-suffix-p "/" p)) paths)
+                         (seq-remove (lambda (p) (string-suffix-p "/" p)) paths))))
+    (mapcar (lambda (p)
+              (concat "^" (agent-diff--ere-quote (concat (directory-file-name root) "/" p))
+                      (if (string-suffix-p "/" p) "" "$")))
+            (seq-take sorted agent-diff-watch-excludes-max))))
+
+(defun agent-diff--watch ()
+  "Start watching the current buffer's repository with fswatch."
+  (when (and agent-diff-fswatch-program (executable-find agent-diff-fswatch-program)
+             (not (process-live-p agent-diff--watcher)))
+    (let* ((root (file-truename agent-diff--root))
+           (buffer (current-buffer))
+           (excludes (mapcan (lambda (re) (list "-e" re)) (agent-diff--ignored root))))
+      (setq agent-diff--watcher
+            (make-process
+             :name "agent-diff-watch"
+             :command (append (list agent-diff-fswatch-program "-r" "-o" "-E" "--latency" "0.05"
+                                    ;; git's own files, but HEAD, the index and refs:
+                                    ;; a commit, a checkout or staging changes the diff.
+                                    "-e" "/\\.git/" "-i" "/\\.git/(HEAD|index|refs/.*)$")
+                              excludes (list (directory-file-name root)))
+             :connection-type 'pipe
+             :noquery t
+             :filter (lambda (_proc _output) (agent-diff--changed buffer))
+             :sentinel #'ignore)))))
+
+(defun agent-diff-log-file (root)
+  "Return the edit log of repository ROOT."
+  (expand-file-name (concat (replace-regexp-in-string
+                             "/" "!" (directory-file-name (file-truename root)))
+                            ".jsonl")
+                    agent-diff-log-directory))
+
+(defun agent-diff--log-changed (file)
+  "Refresh the diff of the repository whose edit log is FILE."
+  (when (and (stringp file) (string-suffix-p ".jsonl" file))
+    (when agent-diff-track-mode
+      (agent-diff--track-log file))
+    (let ((key (file-name-base file)))
+      (dolist (buffer (agent-diff--buffers))
+        (when (equal (buffer-local-value 'agent-diff--key buffer) key)
+          (agent-diff--changed buffer))))))
+
+(defun agent-diff--log-event (event)
+  "Handle the `file-notify' EVENT on the log directory."
+  (agent-diff--log-changed (nth 2 event)))
+
+(defun agent-diff--log-output (_proc output)
+  "Handle OUTPUT of the fswatch on the log directory: changed paths."
+  (dolist (file (split-string output "\n" t))
+    (agent-diff--log-changed file)))
+
+(defun agent-diff--watch-log ()
+  "Watch `agent-diff-log-directory', once for every buffer."
+  (unless (if (processp agent-diff--log-watch)
+              (process-live-p agent-diff--log-watch)
+            agent-diff--log-watch)
+    (make-directory agent-diff-log-directory t)
+    (setq agent-diff--log-watch
+          (if (and agent-diff-fswatch-program (executable-find agent-diff-fswatch-program))
+              (make-process
+               :name "agent-diff-log-watch"
+               :command (list agent-diff-fswatch-program "--latency" "0.05"
+                              (directory-file-name (file-truename agent-diff-log-directory)))
+               :connection-type 'pipe
+               :noquery t
+               :filter #'agent-diff--log-output
+               :sentinel #'ignore)
+            (ignore-errors
+              (file-notify-add-watch agent-diff-log-directory '(change)
+                                     #'agent-diff--log-event)))))
+  (add-hook 'window-buffer-change-functions #'agent-diff--on-shown))
+
+(defun agent-diff--stop ()
+  "Stop the buffer's refresh and watching; the last buffer stops the log watch."
+  (when (process-live-p agent-diff--process)
+    (delete-process agent-diff--process))
+  (when (process-live-p agent-diff--watcher)
+    (delete-process agent-diff--watcher))
+  (when (timerp agent-diff--timer)
+    (cancel-timer agent-diff--timer))
+  (unless (or agent-diff-track-mode
+              (seq-remove (lambda (b) (eq b (current-buffer))) (agent-diff--buffers)))
+    (agent-diff--stop-log-watch)))
+
+(defun agent-diff--stop-log-watch ()
+  "Stop watching `agent-diff-log-directory'."
+  (cond ((processp agent-diff--log-watch) (delete-process agent-diff--log-watch))
+        (agent-diff--log-watch (file-notify-rm-watch agent-diff--log-watch)))
+  (setq agent-diff--log-watch nil)
+  (remove-hook 'window-buffer-change-functions #'agent-diff--on-shown))
+
+;;;; Tracking every agent, for the sidebar and the tab bar
+
+(defcustom agent-diff-track-days 2
+  "Agents idle for longer than this many days are not counted."
+  :type 'number
+  :group 'agent-diff)
+
+(defvar agent-diff-totals-changed-hook nil
+  "Run when the totals of `agent-diff-track-mode' change.")
+
+(defvar agent-diff--trackers (make-hash-table :test #'equal)
+  "The repositories tracked: their log's key to a hidden buffer.
+The buffer holds the same state a diff buffer does: the agents read from
+the log, and its refresh process.")
+
+(defvar agent-diff--pane-totals (make-hash-table :test #'equal)
+  "A tmux pane id to the totals of the agent that worked in it last.")
+
+(defvar-local agent-diff--agent-totals nil
+  "In a tracker buffer: the totals of its repository's agents.")
+
+(defun agent-diff--key-root (key)
+  "Return the repository whose edit log's key is KEY, or nil."
+  (let ((dir (file-name-as-directory (replace-regexp-in-string "!" "/" key))))
+    (and (file-directory-p dir)
+         (equal (file-name-base (agent-diff-log-file dir)) key)
+         dir)))
+
+(defun agent-diff--track-log (file)
+  "Count again, shortly, the agents of the repository whose edit log is FILE."
+  (let* ((key (file-name-base file))
+         (buffer (gethash key agent-diff--trackers)))
+    (unless (buffer-live-p buffer)
+      (when-let* ((root (agent-diff--key-root key)))
+        (setq buffer (generate-new-buffer (format " *agent-diff-track %s*" key)))
+        (with-current-buffer buffer
+          (setq agent-diff--root root
+                agent-diff--key key
+                default-directory root)
+          (add-hook 'kill-buffer-hook #'agent-diff--stop nil t))
+        (puthash key buffer agent-diff--trackers)))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (when (timerp agent-diff--timer) (cancel-timer agent-diff--timer))
+        (setq agent-diff--timer
+              (run-at-time (* 2 agent-diff-delay) nil #'agent-diff--track-update buffer))))))
+
+(defun agent-diff--last-active (a)
+  "Return when agent A last edited or was prompted, in epoch seconds."
+  (let ((last (or (plist-get a :turn-at) (plist-get a :session-at) 0)))
+    (maphash (lambda (_p at) (setq last (max last at))) (plist-get a :edits))
+    last))
+
+(defun agent-diff--track-agents ()
+  "Return the session ids of the agents to count: recent ones that edited."
+  (let ((since (- (float-time) (* 86400 agent-diff-track-days))) sids)
+    (maphash (lambda (sid a)
+               (when (and (not (string-empty-p sid))
+                          (> (hash-table-count (plist-get a :edits)) 0)
+                          (> (agent-diff--last-active a) since))
+                 (push sid sids)))
+             agent-diff--agents)
+    sids))
+
+(defun agent-diff--track-script ()
+  "Return the script that prints numstat lines against $AGENT_DIFF_TREES.
+That holds NAME=TREE words; each line is NAME, added, removed and path,
+separated by tabs."
+  (concat
+   "exec 2>/dev/null\n"
+   (agent-diff--snapshot-script)
+   "for s in $AGENT_DIFF_TREES; do\n"
+   "  name=${s%%=*}; ref=${s#*=}\n"
+   "  \"$GIT\" cat-file -e \"$ref^{tree}\" || continue\n"
+   "  \"$GIT\" -c core.quotepath=off diff --numstat --no-renames \"$ref\" \"$tree\""
+   " | awk -v n=\"$name\" 'BEGIN {OFS=\"\\t\"} {print n, $0}'\n"
+   "done\n"))
+
+(defun agent-diff--track-update (buffer)
+  "Count the agents of the tracker BUFFER, in the background."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq agent-diff--timer nil)
+      (if (process-live-p agent-diff--process)
+          (setq agent-diff--again t)
+        (agent-diff--read-log)
+        (let ((words (mapcan
+                      (lambda (sid)
+                        (let ((a (agent-diff--agent sid)))
+                          (delq nil
+                                (list (and (plist-get a :turn-tree)
+                                           (format "turn:%s=%s" sid (plist-get a :turn-tree)))
+                                      (and (plist-get a :session-tree)
+                                           (format "session:%s=%s" sid (plist-get a :session-tree)))))))
+                      (agent-diff--track-agents))))
+          (if (null words)
+              (agent-diff--track-done buffer "")
+            (let ((out (generate-new-buffer " *agent-diff-track-out*"))
+                  (default-directory agent-diff--root)
+                  (process-environment
+                   (append (list (concat "GIT=" agent-diff-git-program)
+                                 (concat "AGENT_DIFF_TREES=" (string-join words " ")))
+                           process-environment)))
+              (setq agent-diff--process
+                    (make-process
+                     :name "agent-diff-track"
+                     :buffer out
+                     :command (list "sh" "-c" (agent-diff--track-script))
+                     :connection-type 'pipe
+                     :noquery t
+                     :sentinel
+                     (lambda (proc _event)
+                       (unless (process-live-p proc)
+                         (let ((output (with-current-buffer out (buffer-string))))
+                           (kill-buffer out)
+                           (when (buffer-live-p buffer)
+                             (with-current-buffer buffer
+                               (setq agent-diff--process nil)
+                               (agent-diff--track-done buffer output)
+                               (when agent-diff--again
+                                 (setq agent-diff--again nil)
+                                 (agent-diff--track-update buffer))))))))))))))))
+
+(defun agent-diff--sum (rows paths)
+  "Sum ROWS, (PATH ADDED REMOVED), over PATHS: return (ADDED REMOVED FILES)."
+  (let ((added 0) (removed 0) (files 0))
+    (dolist (row rows)
+      (when (member (car row) paths)
+        (cl-incf added (nth 1 row))
+        (cl-incf removed (nth 2 row))
+        (cl-incf files)))
+    (list added removed files)))
+
+(defun agent-diff--track-done (buffer output)
+  "Take the numstat OUTPUT of the tracker BUFFER into the totals."
+  (with-current-buffer buffer
+    (let ((rows (make-hash-table :test #'equal)) totals)
+      (dolist (line (split-string output "\n" t))
+        (pcase (split-string line "\t")
+          (`(,name ,added ,removed . ,path)
+           (push (list (string-join path "\t")
+                       (string-to-number added) (string-to-number removed))
+                 (gethash name rows)))))
+      (dolist (sid (agent-diff--track-agents))
+        (let* ((a (agent-diff--agent sid))
+               (edits (plist-get a :edits))
+               (paths-since (lambda (since)
+                              (let (paths)
+                                (maphash (lambda (p at) (when (>= at (or since 0)) (push p paths)))
+                                         edits)
+                                paths))))
+          (push (list :sid sid :name (plist-get a :name) :pane (plist-get a :pane)
+                      :root agent-diff--root :at (agent-diff--last-active a)
+                      :turn (and (plist-get a :turn-tree)
+                                 (agent-diff--sum (gethash (concat "turn:" sid) rows)
+                                                  (funcall paths-since (plist-get a :turn-at))))
+                      :session (and (plist-get a :session-tree)
+                                    (agent-diff--sum (gethash (concat "session:" sid) rows)
+                                                     (funcall paths-since (plist-get a :session-at)))))
+                totals)))
+      (unless (equal totals agent-diff--agent-totals)
+        (setq agent-diff--agent-totals totals)
+        (agent-diff--index-panes)
+        (run-hooks 'agent-diff-totals-changed-hook)))))
+
+(defun agent-diff--index-panes ()
+  "Rebuild `agent-diff--pane-totals' from every tracker."
+  (clrhash agent-diff--pane-totals)
+  (dolist (entry (agent-diff-agent-totals))
+    (when-let* ((pane (plist-get entry :pane)))
+      ;; Newest first: a pane's newest agent wins.
+      (unless (gethash pane agent-diff--pane-totals)
+        (puthash pane entry agent-diff--pane-totals)))))
+
+(defun agent-diff-agent-totals ()
+  "Return the totals of every agent tracked, the latest active first.
+Each is a plist: :sid, :name, :pane, :root, :at (when it was last
+active), and :turn and :session, each (ADDED REMOVED FILES) or nil when
+that snapshot is missing.  They count the lines changed since the turn
+or the session began, in the files the agent edited since then."
+  (let (all)
+    (maphash (lambda (_key buffer)
+               (when (buffer-live-p buffer)
+                 (setq all (append (buffer-local-value 'agent-diff--agent-totals buffer) all))))
+             agent-diff--trackers)
+    (sort all (lambda (a b) (> (plist-get a :at) (plist-get b :at))))))
+
+(defun agent-diff-pane-totals (pane)
+  "Return the totals of the agent that worked last in tmux PANE, or nil.
+A plist, as `agent-diff-agent-totals' describes."
+  (gethash pane agent-diff--pane-totals))
+
+(defun agent-diff-show-agent (root sid &optional baseline)
+  "Show the diff of ROOT with agent SID active, against BASELINE.
+BASELINE is `head', `turn' or `session'; the turn when nil, or HEAD if
+the agent has no snapshot of it."
+  (let ((buffer (agent-diff-buffer root)))
+    (pop-to-buffer buffer)
+    (with-current-buffer buffer
+      (agent-diff--read-log)
+      (setq agent-diff--pinned (and (agent-diff--agent sid) sid))
+      (let ((baseline (or baseline 'turn)))
+        (setq agent-diff--baseline (if (agent-diff--base-tree baseline) baseline 'head)
+              agent-diff--seen nil
+              agent-diff--seen-lines nil))
+      (agent-diff-refresh))
+    buffer))
+
+;;;###autoload
+(define-minor-mode agent-diff-track-mode
+  "Count what every agent changed, for the sidebar and the tab bar.
+It follows the edit logs in `agent-diff-log-directory', of the logs
+changed in the last `agent-diff-track-days' days and of any that
+changes, without a diff buffer."
+  :global t
+  :group 'agent-diff
+  (if agent-diff-track-mode
+      (progn
+        (agent-diff--watch-log)
+        (let ((since (- (float-time) (* 86400 agent-diff-track-days))))
+          (dolist (file (directory-files agent-diff-log-directory t "\\.jsonl\\'"))
+            (when (> (float-time (file-attribute-modification-time (file-attributes file))) since)
+              (agent-diff--track-log file)))))
+    (maphash (lambda (_key buffer) (when (buffer-live-p buffer) (kill-buffer buffer)))
+             agent-diff--trackers)
+    (clrhash agent-diff--trackers)
+    (clrhash agent-diff--pane-totals)
+    (unless (agent-diff--buffers)
+      (agent-diff--stop-log-watch))
+    (run-hooks 'agent-diff-totals-changed-hook)))
+
+;;;; Commands
+
+(defun agent-diff--file-at-point ()
+  "Return the file plist whose section point is in, or nil."
+  (when-let* ((heading (agent-diff--heading-at (point))))
+    (agent-diff--file-named (car heading))))
+
+(defun agent-diff--goto-heading (path)
+  "Put point on the heading of the file at PATH."
+  (when-let* ((heading (assoc path (agent-diff--headings))))
+    (goto-char (nth 1 heading))))
+
+(defun agent-diff-toggle-file ()
+  "Fold or unfold the file at point."
+  (interactive)
+  (let* ((file (or (agent-diff--file-at-point) (user-error "Not in a file's diff")))
+         (path (plist-get file :path)))
+    (if (agent-diff--folded-p file)
+        (progn (setq agent-diff--collapsed (delete path agent-diff--collapsed))
+               (when (agent-diff--fold-reason file) (push path agent-diff--expanded)))
+      (setq agent-diff--expanded (delete path agent-diff--expanded))
+      (unless (agent-diff--fold-reason file) (push path agent-diff--collapsed)))
+    (agent-diff--render agent-diff--all)
+    (agent-diff--goto-heading path)))
+
+(defun agent-diff-toggle ()
+  "Fold or unfold what point is on: a hunk, or on a heading its file."
+  (interactive)
+  (if-let* ((hunk (seq-find (lambda (h) (and (>= (point) (nth 1 h)) (< (point) (nth 2 h))))
+                            (agent-diff--buffer-hunks))))
+      (progn
+        (unless agent-diff--hidden
+          (setq agent-diff--hidden (make-hash-table :test #'equal)))
+        (if (gethash (car hunk) agent-diff--hidden)
+            (remhash (car hunk) agent-diff--hidden)
+          (puthash (car hunk) t agent-diff--hidden))
+        (agent-diff--render agent-diff--all)
+        ;; Nothing above it changed: its @@ line is where it was.
+        (goto-char (nth 1 hunk)))
+    (agent-diff-toggle-file)))
+
+;;;; Moving, and folding by level
+
+(defun agent-diff-next-hunk ()
+  "Go to the next hunk."
+  (interactive)
+  (if (save-excursion (end-of-line) (re-search-forward "^@@" nil t))
+      (progn (end-of-line) (re-search-forward "^@@") (beginning-of-line))
+    (user-error "No more hunks")))
+
+(defun agent-diff-previous-hunk ()
+  "Go to the previous hunk."
+  (interactive)
+  (beginning-of-line)
+  (unless (re-search-backward "^@@" nil t)
+    (user-error "No hunk before this")))
+
+(defun agent-diff-next-file ()
+  "Go to the next file's heading."
+  (interactive)
+  (let ((here (line-beginning-position)))
+    (goto-char (or (seq-find (lambda (pos) (> pos here))
+                             (mapcar #'cadr (agent-diff--headings)))
+                   (user-error "No more files")))))
+
+(defun agent-diff-previous-file ()
+  "Go to this file's heading, or to the previous file's."
+  (interactive)
+  (let ((here (line-beginning-position)))
+    (goto-char (or (car (last (seq-filter (lambda (pos) (< pos here))
+                                          (mapcar #'cadr (agent-diff--headings)))))
+                   (user-error "No file before this")))))
+
+(defun agent-diff-goto-source ()
+  "Visit the source line at point, in another window."
+  (interactive)
+  (let* ((heading (or (agent-diff--heading-at (point)) (user-error "Not on a file")))
+         (file (expand-file-name (car heading) agent-diff--root))
+         (line (save-excursion
+                 (let ((here (line-beginning-position)))
+                   (end-of-line)
+                   (if (not (re-search-backward "^@@ -[0-9,]+ \\+\\([0-9]+\\)" (nth 1 heading) t))
+                       1
+                     (let ((n (string-to-number (match-string 1))))
+                       (forward-line 1)
+                       (while (< (point) here)
+                         (unless (eq (char-after) ?-) (cl-incf n))
+                         (forward-line 1))
+                       n))))))
+    (unless (file-exists-p file) (user-error "%s is deleted" (car heading)))
+    (pop-to-buffer (find-file-noselect file) t)
+    (goto-char (point-min))
+    (forward-line (1- line))))
+
+(defun agent-diff--level ()
+  "Return the level the buffer is folded to: 1, 2 or 3, or nil if mixed."
+  (cond ((and agent-diff--all (seq-every-p #'agent-diff--folded-p agent-diff--all)) 1)
+        ((and (seq-some #'agent-diff--folded-p agent-diff--all)) nil)
+        ((and agent-diff--hidden (> (hash-table-count agent-diff--hidden) 0)) 2)
+        (t 3)))
+
+(defun agent-diff-show-level (level)
+  "Fold the whole buffer to LEVEL, as Magit does.
+1: one heading per file.  2: the files and their hunks' @@ lines.
+3: everything, big and generated files too."
+  (interactive "nLevel (1 files, 2 hunks, 3 all): ")
+  (let ((paths (mapcar (lambda (f) (plist-get f :path)) agent-diff--all))
+        (here (agent-diff--heading-at (point))))
+    (unless agent-diff--hidden
+      (setq agent-diff--hidden (make-hash-table :test #'equal)))
+    (clrhash agent-diff--hidden)
+    (pcase level
+      (1 (setq agent-diff--collapsed paths))
+      (2 (setq agent-diff--collapsed nil
+               agent-diff--expanded paths)
+         (dolist (file agent-diff--all)
+           (dolist (key (agent-diff--file-keys file)) (puthash key t agent-diff--hidden))))
+      (_ (setq agent-diff--collapsed nil
+               agent-diff--expanded paths)))
+    (agent-diff--render agent-diff--all)
+    ;; Stay with the file point was in.
+    (when here (agent-diff--goto-heading (car here)))))
+
+(defun agent-diff-show-level-1 () "Show one heading per file." (interactive) (agent-diff-show-level 1))
+(defun agent-diff-show-level-2 () "Show the files and their hunks' @@ lines." (interactive) (agent-diff-show-level 2))
+(defun agent-diff-show-level-3 () "Show everything." (interactive) (agent-diff-show-level 3))
+
+(defun agent-diff-cycle-levels ()
+  "Fold the whole buffer to the next level: files, hunks, everything."
+  (interactive)
+  (let ((next (pcase (agent-diff--level) (1 2) (2 3) (_ 1))))
+    (agent-diff-show-level next)
+    (message "Level %d: %s" next (pcase next (1 "files") (2 "files and hunks") (_ "everything")))))
+
+(defun agent-diff-cycle-baseline ()
+  "Show the next baseline: HEAD, then the turn, then the session."
+  (interactive)
+  (let* ((order '(head turn session))
+         (next (or (cadr (memq agent-diff--baseline order)) 'head)))
+    (unless (agent-diff--base-tree next)
+      (message "No %s snapshot for %s: its hook had not run yet; showing the next one" next
+               (if (agent-diff--active) (agent-diff--agent-label (agent-diff--active)) "any agent"))
+      (setq next (if (and (eq next 'turn) (agent-diff--base-tree 'session)) 'session 'head)))
+    (setq agent-diff--baseline next
+          agent-diff--seen nil
+          agent-diff--seen-lines nil)
+    (agent-diff-refresh)))
+
+(defun agent-diff-pick-agent ()
+  "Pick the active agent, or go back to following the last one to edit."
+  (interactive)
+  (let* ((follow "Follow the last agent to edit")
+         (choices (let (out)
+                    (when agent-diff--agents
+                      (maphash (lambda (sid _a)
+                                 (unless (string-empty-p sid)
+                                   (push (cons (format "%s  (%s)" (agent-diff--agent-label sid)
+                                                       (substring sid 0 (min 8 (length sid))))
+                                               sid)
+                                         out)))
+                               agent-diff--agents))
+                    out))
+         (pick (completing-read "Agent: " (cons follow (mapcar #'car choices)) nil t)))
+    (setq agent-diff--pinned (cdr (assoc pick choices))
+          agent-diff--seen nil
+          agent-diff--seen-lines nil)
+    (agent-diff-refresh)))
+
+(defun agent-diff-only-agent ()
+  "Show only the active agent's files, or every file again."
+  (interactive)
+  (unless (or agent-diff--only (agent-diff--active))
+    (user-error "No agent has edited this repository"))
+  (setq agent-diff--only (not agent-diff--only))
+  (agent-diff--render agent-diff--all))
+
+;;;; Staging, committing, reverting
+
+(defun agent-diff--hunks (text)
+  "Split the diff TEXT of one file: return (HEADER . HUNKS), strings."
+  (let ((parts (split-string text "^@@" )))
+    ;; split-string drops the separator: put it back on each hunk.
+    (cons (car parts) (mapcar (lambda (h) (concat "@@" h)) (cdr parts)))))
+
+(defun agent-diff--hunk-at-point ()
+  "Return (FILE . PATCH): the file at point and the patch of its hunk at point."
+  (let ((file (or (agent-diff--file-at-point) (user-error "Not on a file's diff"))))
+    (when (agent-diff--folded-p file)
+      (user-error "The file is folded: TAB shows its hunks"))
+    (let ((n (save-excursion
+               (end-of-line)
+               (let ((top (nth 1 (agent-diff--heading-at (point))))
+                     (count 0))
+                 (unless (re-search-backward "^@@" top t)
+                   (user-error "Not on a hunk"))
+                 (while (re-search-backward "^@@" top t) (cl-incf count))
+                 count)))
+          (parts (agent-diff--hunks (plist-get file :text))))
+      (unless (nth (1+ n) parts)
+        (user-error "The diff changed: try again"))
+      (cons file (concat (car parts) (nth (1+ n) parts))))))
+
+(defun agent-diff--git (input &rest args)
+  "Run git with ARGS at the root, INPUT on stdin if non-nil.
+Signal an error with git's message if it fails."
+  (let ((default-directory agent-diff--root))
+    (with-temp-buffer
+      (let ((status (if input
+                        (progn (insert input)
+                               (apply #'call-process-region (point-min) (point-max)
+                                      agent-diff-git-program t t nil args))
+                      (apply #'call-process agent-diff-git-program nil t nil args))))
+        (unless (eql status 0)
+          (user-error "git %s: %s" (car args)
+                      (string-trim (replace-regexp-in-string "^error: " "" (buffer-string)))))))))
+
+(defun agent-diff--apply (patch &rest args)
+  "Apply PATCH with git apply ARGS, then refresh."
+  (apply #'agent-diff--git patch "apply" "--whitespace=nowarn" (append args '("-")))
+  (agent-diff-refresh))
+
+(defun agent-diff--file-paths (file)
+  "Return the paths FILE's diff touches: its path, and where it was renamed from."
+  (let ((text (plist-get file :text)))
+    (delete-dups
+     (delq nil (list (plist-get file :path)
+                     (and (string-match "^rename from \\(.*\\)$" text)
+                          (match-string 1 text)))))))
+
+(defun agent-diff-stage ()
+  "Stage the hunk at point."
+  (interactive)
+  (agent-diff--apply (cdr (agent-diff--hunk-at-point)) "--cached"))
+
+(defun agent-diff-unstage ()
+  "Unstage the hunk at point."
+  (interactive)
+  (agent-diff--apply (cdr (agent-diff--hunk-at-point)) "--cached" "--reverse"))
+
+(defun agent-diff-stage-file ()
+  "Stage the whole file at point, as it is in the working tree."
+  (interactive)
+  (let ((file (or (agent-diff--file-at-point) (user-error "Not on a file's diff"))))
+    (apply #'agent-diff--git nil "add" "-A" "--" (agent-diff--file-paths file))
+    (agent-diff-refresh)))
+
+(defun agent-diff-unstage-file ()
+  "Unstage the whole file at point."
+  (interactive)
+  (let ((file (or (agent-diff--file-at-point) (user-error "Not on a file's diff")))
+        (default-directory agent-diff--root))
+    (if (eql 0 (call-process agent-diff-git-program nil nil nil "rev-parse" "-q" "--verify" "HEAD"))
+        (apply #'agent-diff--git nil "reset" "-q" "HEAD" "--" (agent-diff--file-paths file))
+      (apply #'agent-diff--git nil "rm" "-q" "--cached" "--ignore-unmatch" "--"
+             (agent-diff--file-paths file)))
+    (agent-diff-refresh)))
+
+(defun agent-diff-revert ()
+  "Revert the hunk at point in the working tree, after asking."
+  (interactive)
+  (pcase-let ((`(,file . ,patch) (agent-diff--hunk-at-point)))
+    (when (y-or-n-p (format "Revert this hunk of %s%s? "
+                            (plist-get file :path)
+                            (if (string-match-p "^new file mode" patch)
+                                " (it deletes the file)" "")))
+      (agent-diff--apply patch "--reverse"))))
+
+(defun agent-diff-commit ()
+  "Commit what is staged: with Magit when it is there."
+  (interactive)
+  (let ((default-directory agent-diff--root))
+    (when (eql 0 (call-process agent-diff-git-program nil nil nil "diff" "--cached" "--quiet"))
+      (user-error "Nothing is staged: %s stages the hunk at point, %s the file"
+                  (substitute-command-keys "\\[agent-diff-stage]")
+                  (substitute-command-keys "\\[agent-diff-stage-file]")))
+    (if (fboundp 'magit-commit-create)
+        (magit-commit-create)
+      (let ((message (read-string "Commit message: ")))
+        (when (string-blank-p message) (user-error "Empty message: not committed"))
+        (agent-diff--git nil "commit" "-q" "-m" message)
+        (agent-diff-refresh)
+        (message "Committed")))))
+
+(defun agent-diff-quit ()
+  "Bury the diff buffer."
+  (interactive)
+  (quit-window))
+
+(defvar-keymap agent-diff-mode-map
+  :doc "Keymap of `agent-diff-mode'."
+  :parent diff-mode-shared-map
+  "TAB" #'agent-diff-toggle
+  "<tab>" #'agent-diff-toggle
+  "<backtab>" #'agent-diff-cycle-levels
+  "1" #'agent-diff-show-level-1
+  "2" #'agent-diff-show-level-2
+  "3" #'agent-diff-show-level-3
+  "n" #'agent-diff-next-hunk
+  "p" #'agent-diff-previous-hunk
+  "N" #'agent-diff-next-file
+  "P" #'agent-diff-previous-file
+  "g" #'agent-diff-refresh
+  "b" #'agent-diff-cycle-baseline
+  "a" #'agent-diff-pick-agent
+  "A" #'agent-diff-only-agent
+  "s" #'agent-diff-stage
+  "S" #'agent-diff-stage-file
+  "u" #'agent-diff-unstage
+  "U" #'agent-diff-unstage-file
+  "x" #'agent-diff-revert
+  "c" #'agent-diff-commit
+  "f" #'agent-diff-follow-mode
+  "r" #'agent-diff-toggle-reviewed
+  "R" #'agent-diff-toggle-reviewed-file
+  "q" #'agent-diff-quit
+  "RET" #'agent-diff-goto-source)
+
+(define-derived-mode agent-diff-mode diff-mode "Agent-Diff"
+  "A live diff of a repository against HEAD; see `agent-diff'.
+
+\\{agent-diff-mode-map}"
+  (setq-local buffer-read-only t
+              diff-default-read-only t
+              header-line-format '(:eval (agent-diff--header))
+              truncate-lines t)
+  (add-hook 'kill-buffer-hook #'agent-diff--stop nil t))
+
+(defun agent-diff-buffer-name (root)
+  "Return the name of the diff buffer of ROOT."
+  (format "*diff: %s*" (file-name-nondirectory (directory-file-name root))))
+
+(defun agent-diff-buffer (root)
+  "Return the diff buffer of repository ROOT, made if need be."
+  (let* ((root (file-name-as-directory (expand-file-name root)))
+         ;; Diff buffers only: the trackers of `agent-diff-track-mode'
+         ;; hold a root too.
+         (buffer (seq-find (lambda (b)
+                             (equal (buffer-local-value 'agent-diff--root b) root))
+                           (agent-diff--buffers))))
+    (or buffer
+        (with-current-buffer (generate-new-buffer (agent-diff-buffer-name root))
+          (agent-diff-mode)
+          (setq agent-diff--root root
+                default-directory root
+                agent-diff--key (file-name-base (agent-diff-log-file root)))
+          (agent-diff-refresh)
+          (agent-diff--watch)
+          (agent-diff--watch-log)
+          (current-buffer)))))
+
+;;;###autoload
+(defun agent-diff (&optional dir)
+  "Show the live diff of the repository holding DIR against HEAD.
+DIR is `default-directory' by default."
+  (interactive)
+  (let ((root (or (agent-diff-root dir) (user-error "Not in a git repository"))))
+    (pop-to-buffer (agent-diff-buffer root))))
+
+(provide 'agent-diff)
+
+;;; agent-diff.el ends here

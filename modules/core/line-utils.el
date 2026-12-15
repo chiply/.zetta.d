@@ -2034,6 +2034,46 @@ Hidden until elfeed loads (the count cache is nil); the count comes from
                               (cons "Full resync (reinit)"
                                     #'elfeed-protocol-fever-reinit))))))))
 
+(declare-function agent-diff-agent-totals "agent-diff")
+(declare-function agent-diff-show-agent "agent-diff")
+
+(defun zetta-tab-bar-svg--agent-diff ()
+  "What the agents changed this turn: lines added and removed, summed.
+Hidden until an agent has changed something this turn.  Click: the diff
+of the latest one, against its turn; the menu lists each agent.  The
+totals come from `agent-diff-track-mode' (modules/tools/agent-diff.el)."
+  (when (fboundp 'agent-diff-agent-totals)
+    (let ((agents (seq-filter (lambda (e) (> (or (nth 2 (plist-get e :turn)) 0) 0))
+                              (agent-diff-agent-totals))))
+      (when agents
+        (let* ((sum (lambda (i) (apply #'+ (mapcar (lambda (e) (nth i (plist-get e :turn))) agents))))
+               (name (lambda (e) (or (plist-get e :name)
+                                     (concat "claude " (substring (plist-get e :sid) 0 8)))))
+               (open (lambda (e) (lambda () (interactive)
+                                   (agent-diff-show-agent (plist-get e :root) (plist-get e :sid) 'turn))))
+               (icon (and (featurep 'nerd-icons)
+                          (zetta-line--glyph
+                           (ignore-errors (nerd-icons-mdicon "nf-md-file_document_edit_outline"))))))
+          (zetta-svg-seg
+           (concat (and icon (concat icon " "))
+                   (format "+%d −%d" (funcall sum 0) (funcall sum 1))
+                   (if (cdr agents) (format " ·%d" (length agents)) ""))
+           'tb-agent-diff
+           :help (mapconcat
+                  (lambda (e)
+                    (pcase-let ((`(,a ,r ,f) (plist-get e :turn)))
+                      (format "%s: +%d −%d in %d file%s this turn · %s"
+                              (funcall name e) a r f (if (= f 1) "" "s")
+                              (abbreviate-file-name (directory-file-name (plist-get e :root))))))
+                  agents "\n")
+           :action-help "the latest agent's diff"
+           :action (funcall open (car agents))
+           :menu (mapcar (lambda (e)
+                           (cons (format "%s  +%d −%d" (funcall name e)
+                                         (nth 0 (plist-get e :turn)) (nth 1 (plist-get e :turn)))
+                                 (funcall open e)))
+                         agents)))))))
+
 (defun zetta-tab-bar-svg--clock ()
   "Clickable clock (clock glyph + time): world clock; calendar menu."
   (let* ((txt (zetta-tab-bar-clock))

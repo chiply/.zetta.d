@@ -37,12 +37,14 @@
 ;; A buffer that is not on screen only notes that it is stale, and
 ;; refreshes as soon as it is shown again.
 ;;
-;; Three baselines, \<agent-diff-mode-map>\[agent-diff-cycle-baseline] cycles them; the header line counts
-;; lines added and removed against all three, the shown one in brackets:
+;; Four baselines, \<agent-diff-mode-map>\[agent-diff-cycle-baseline] cycles them; the header line counts
+;; lines added and removed against all four, the shown one in brackets:
 ;;
 ;; - HEAD, the default: every change not yet committed;
 ;; - turn: since you last sent the active agent a prompt;
-;; - session: since the active agent's session began.
+;; - session: since the active agent's session began;
+;; - main: since this branch left the main one, commits included, as a
+;;   pull request would show it (`agent-diff-main-branch').
 ;;
 ;; The turn and session baselines are snapshots of the working tree the
 ;; hook takes then (agent-diff-hook.sh, logged with the edits).  The
@@ -85,6 +87,7 @@
 (require 'diff-mode)
 (require 'filenotify)
 (require 'color)
+(require 'face-remap)
 
 (defgroup agent-diff nil
   "A live diff of a repository while agents write code."
@@ -116,6 +119,37 @@ Without it the buffer still follows agents' edits through their log."
 Zero or nil turns the highlight off."
   :type '(choice (const :tag "No highlight" nil) number)
   :group 'agent-diff)
+
+(defcustom agent-diff-syntax t
+  "Non-nil highlights the code in hunks in its own language.
+\\<agent-diff-mode-map>\\[agent-diff-toggle-syntax] turns it on or off in one buffer."
+  :type 'boolean)
+
+(defcustom agent-diff-syntax-max 50000
+  "Do not highlight the syntax of a hunk with more characters than this.
+A whole new file is one hunk, highlighted all at once."
+  :type 'natnum)
+
+(defcustom agent-diff-tint 1.0
+  "How strong the backgrounds of added and removed lines are.
+They keep the theme's own hues for these, at a faint and even strength
+that syntax colours read well on; 2.0 is twice as strong.  Nil leaves
+the theme's diff faces as they are."
+  :type '(choice number (const :tag "The theme's own faces" nil)))
+
+(defcustom agent-diff-main-branch nil
+  "The branch the `main' baseline compares with, such as \"origin/develop\".
+Nil, or a branch a repository does not have, means the one its remote
+calls its default, else origin/main, origin/master, main or master."
+  :type '(choice (const :tag "Find it" nil) string)
+  :safe #'stringp)
+
+(defcustom agent-diff-header-format '(:eval (agent-diff--header))
+  "The `header-line-format' of a diff buffer.
+One of your own can draw `agent-diff-header-baselines' and
+`agent-diff-header-notes'."
+  :type 'sexp
+  :risky t)
 
 (defcustom agent-diff-delay 0.15
   "Seconds to wait after a change before diffing, to take a burst at once."
@@ -221,7 +255,17 @@ A hunk that changes has a new key, so it shows again.")
   "Every file of the last diff; `agent-diff--files' is what is shown.")
 
 (defvar-local agent-diff--baseline 'head
-  "The baseline shown: `head', `turn' or `session'.")
+  "The baseline shown, one of `agent-diff-baselines'.")
+
+(defconst agent-diff-baselines '(head turn session main)
+  "What a diff can be against, in the order they are cycled.")
+
+(defvar-local agent-diff--main nil
+  "The main branch found, such as \"origin/main\".
+`none' when there is none, nil before the first refresh.")
+
+(defvar-local agent-diff--main-time nil
+  "When the commit this branch left the main one at was made, in epoch seconds.")
 
 (defvar-local agent-diff--stats nil
   "Totals against each baseline: an alist of (BASELINE ADDED REMOVED FILES).
@@ -318,18 +362,34 @@ It runs at the repository root with the git executable in $GIT."
   (concat
    (agent-diff--snapshot-script)
    "echo \"agent-diff-head-time $(\"$GIT\" log -1 --format=%ct 2>/dev/null || echo 0)\"\n"
+   ;; The main branch, and the commit where this one left it: what a
+   ;; pull request would show, not what main gained since.
+   "main=; mainref=\n"
+   "for m in $AGENT_DIFF_MAIN"
+   " \"$(\"$GIT\" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)\""
+   " origin/main origin/master main master; do\n"
+   "  [ -n \"$m\" ] || continue\n"
+   "  mainref=$(\"$GIT\" merge-base HEAD \"$m\" 2>/dev/null) && main=$m && break || true\n"
+   "done\n"
+   "if [ -n \"$main\" ]; then\n"
+   "  echo \"agent-diff-main $(\"$GIT\" log -1 --format=%ct \"$mainref\") $main\"\n"
+   "else mainref=; echo \"agent-diff-main none\"; fi\n"
    ;; The real index against HEAD, and the working tree against it.
    "\"$GIT\" -c core.quotepath=off diff --cached --name-only 2>/dev/null | sed 's/^/agent-diff-staged /'\n"
    "\"$GIT\" -c core.quotepath=off diff --name-only 2>/dev/null | sed 's/^/agent-diff-unstaged /'\n"
    ;; AGENT_DIFF_STATS is NAME=TREE ...: count each, cheaply, by numstat.
    "for s in $AGENT_DIFF_STATS; do\n"
    "  name=${s%%=*}; ref=${s#*=}; [ \"$ref\" = HEAD ] && ref=$head\n"
+   "  [ \"$ref\" = MAIN ] && ref=${mainref:-none}\n"
    "  if \"$GIT\" cat-file -e \"$ref^{tree}\" 2>/dev/null; then\n"
    "    \"$GIT\" diff --numstat -M \"$ref\" \"$tree\" | awk -v n=\"$name\""
    " '{a+=$1; r+=$2; f++} END {print \"agent-diff-stat\", n, a+0, r+0, f+0}'\n"
    "  else echo \"agent-diff-stat $name ?\"; fi\n"
    "done\n"
    "base=${AGENT_DIFF_BASE:-HEAD}; [ \"$base\" = HEAD ] && base=$head\n"
+   "if [ \"$base\" = MAIN ]; then\n"
+   "  base=$mainref; [ -n \"$base\" ] || { echo \"no main branch found\" >&2; exit 3; }\n"
+   "fi\n"
    "\"$GIT\" cat-file -e \"$base^{tree}\" 2>/dev/null ||"
    " { echo \"snapshot $base is gone (git gc?)\" >&2; exit 3; }\n"
    ;; Not exec: that would skip the EXIT trap and leak $tmp.
@@ -338,16 +398,19 @@ It runs at the repository root with the git executable in $GIT."
 
 (defun agent-diff--parse-preamble (output)
   "Read the totals and HEAD's time from the lines OUTPUT starts with.
-Set `agent-diff--stats' and `agent-diff--head-time'."
-  (let ((index (make-hash-table :test #'equal)) stats unstaged)
+Set `agent-diff--stats', `agent-diff--index', `agent-diff--head-time',
+`agent-diff--main' and `agent-diff--main-time'."
+  (let ((index (make-hash-table :test #'equal)) stats unstaged head-time main main-time)
     (with-temp-buffer
       (insert output)
       (goto-char (point-min))
-      (while (looking-at "agent-diff-\\(stat\\|head-time\\|staged\\|unstaged\\) \\(.*\\)$")
+      (while (looking-at "agent-diff-\\(stat\\|head-time\\|main\\|staged\\|unstaged\\) \\(.*\\)$")
         (let* ((kind (match-string 1)) (rest (match-string 2))
                (fields (split-string rest " ")))
           (pcase kind
-            ("head-time" (setq agent-diff--head-time (string-to-number (car fields))))
+            ("head-time" (setq head-time (string-to-number (car fields))))
+            ("main" (setq main (or (cadr fields) 'none)
+                          main-time (and (cadr fields) (string-to-number (car fields)))))
             ("staged" (puthash rest 'staged index))
             ("unstaged" (push rest unstaged))
             (_ (push (cons (intern (car fields))
@@ -357,7 +420,11 @@ Set `agent-diff--stats' and `agent-diff--head-time'."
         (forward-line 1)))
     (dolist (path unstaged)
       (when (gethash path index) (puthash path 'partly index)))
-    (setq agent-diff--index index
+    ;; Here, not above: they belong to this buffer, not the temporary one.
+    (setq agent-diff--head-time head-time
+          agent-diff--main main
+          agent-diff--main-time main-time
+          agent-diff--index index
           agent-diff--stats stats)))
 
 ;;;; Parsing
@@ -465,7 +532,7 @@ diff-mode's font lock would clear plain faces in the buffer."
 
 (defun agent-diff--baseline-name ()
   "Return the name of the baseline shown."
-  (pcase agent-diff--baseline ('head "HEAD") (b (symbol-name b))))
+  (agent-diff--baseline-label agent-diff--baseline))
 
 (defun agent-diff--recent-text ()
   "Return the block of the latest edits, or \"\" when there are none.
@@ -694,6 +761,12 @@ fallback font here and make the line taller."
 (defun agent-diff--render (files)
   "Show FILES in the current buffer, changing as little as possible.
 With `agent-diff--only', only the active agent's files among them."
+  ;; Folding changes the buffer, and another baseline the whole diff:
+  ;; neither is a change to the files.
+  (let ((texts (lambda (files) (mapcar (lambda (f) (plist-get f :text)) files))))
+    (when (and agent-diff--seen
+               (not (equal (funcall texts files) (funcall texts agent-diff--all))))
+      (setq agent-diff--updated (float-time))))
   (setq agent-diff--all files)
   (let* ((fresh (agent-diff--fresh-keys files))
          (files (if agent-diff--only
@@ -704,7 +777,6 @@ With `agent-diff--only', only the active agent's files among them."
     (setq agent-diff--files files)
     (unless (equal text (buffer-substring-no-properties (point-min) (point-max)))
       (agent-diff--replace text)
-      (setq agent-diff--updated (float-time))
       (setq agent-diff--synced nil))
     ;; Only when something changed: it counts as a modification.
     (unless (equal-including-properties text agent-diff--synced)
@@ -713,7 +785,172 @@ With `agent-diff--only', only the active agent's files among them."
     (agent-diff--decorate)
     (agent-diff--mark-reviewed)
     (agent-diff--show-fresh fresh)
+    (agent-diff--apply-tint)
     (force-mode-line-update)))
+
+;;;; Tints
+;;
+;; A theme's diff faces are made to be the only colour on the line: a
+;; strong background, and an ink of their own.  Under syntax colours both
+;; get in the way.  So take only their hue, and set how light and how
+;; colourful they are against the page here, in CIE LCh, where a step
+;; looks the same size whatever the hue and the theme.
+
+(defvar-local agent-diff--tint nil
+  "What the tints were last made from, and their remappings: (KEY . COOKIES).")
+
+(defun agent-diff--lch (color)
+  "Return COLOR as (LIGHTNESS CHROMA HUE), or nil."
+  (when-let* ((rgb (and (stringp color)
+                        ;; `color-name-to-rgb' rounds to what a terminal has.
+                        (if-let* ((values (color-values-from-color-spec color)))
+                            (mapcar (lambda (v) (/ v 65535.0)) values)
+                          (color-name-to-rgb color)))))
+    (apply #'color-lab-to-lch (apply #'color-srgb-to-lab rgb))))
+
+(defun agent-diff--from-lch (l c h)
+  "Return the colour of lightness L, chroma C and hue H as #rrggbb."
+  (apply #'color-rgb-to-hex
+         (append (mapcar (lambda (v) (max 0.0 (min 1.0 v)))
+                         (apply #'color-lab-to-srgb (color-lch-to-lab l c h)))
+                 '(2))))
+
+(defun agent-diff--page ()
+  "Return the background colour of this buffer, or nil on a bare terminal."
+  (let ((color (or (seq-some (lambda (spec)
+                               (cond ((keywordp (car-safe spec)) (plist-get spec :background))
+                                     ((and (symbolp spec) (facep spec))
+                                      (face-background spec nil t))))
+                             ;; What solaire-mode and the like put there.
+                             (remq 'default (ensure-list
+                                             (cdr (assq 'default face-remapping-alist)))))
+                   (face-background 'default nil t))))
+    (and (agent-diff--lch color) color)))
+
+(defun agent-diff-color (kind role)
+  "Return a colour for lines of KIND, `added' or `removed', in ROLE.
+ROLE is `line', the background of a line; `word', that of a changed
+word in it; or `ink', for text such as a count.  Nil when there is no
+telling, as on a terminal that does not say what its background is."
+  (when-let* ((page (agent-diff--lch (agent-diff--page))))
+    (let* ((face (if (eq kind 'added) 'diff-added 'diff-removed))
+           ;; Below this much chroma a hue is rounding error: grey.
+           (hue (or (seq-some (lambda (color)
+                                (let ((lch (agent-diff--lch color)))
+                                  (and lch (> (nth 1 lch) 3.0) (nth 2 lch))))
+                              (list (face-background face nil t) (face-foreground face nil t)))
+                    (nth 2 (agent-diff--lch (if (eq kind 'added) "#2e8b2e" "#c03030")))))
+           (dark (< (car page) 50))
+           (strength (* (or agent-diff-tint 1.0) (if (eq role 'word) 2.2 1.0))))
+      (if (eq role 'ink)
+          (agent-diff--from-lch (if dark 75 42) 45 hue)
+        (agent-diff--from-lch (max 0 (min 100 (+ (car page) (* strength (if dark 8 -3)))))
+                              (* strength (if dark 13 7))
+                              hue)))))
+
+(defun agent-diff--apply-tint ()
+  "Give this buffer's diff faces their faint backgrounds.
+Does nothing when the theme and the options are what they were."
+  (let ((key (list agent-diff-tint (agent-diff--page)
+                   (mapcar (lambda (f) (list (face-foreground f nil t) (face-background f nil t)))
+                           '(default diff-added diff-removed)))))
+    (unless (equal key (car agent-diff--tint))
+      (mapc #'face-remap-remove-relative (cdr agent-diff--tint))
+      (setq agent-diff--tint
+            (cons key
+                  (and agent-diff-tint (agent-diff--page)
+                       (let ((ink (or (face-foreground 'default nil t) 'unspecified)))
+                         (mapcan
+                          (lambda (kind)
+                            (let ((line (agent-diff-color kind 'line))
+                                  (word (agent-diff-color kind 'word))
+                                  (mark (agent-diff-color kind 'ink)))
+                              (mapcar
+                               (lambda (spec)
+                                 (face-remap-add-relative
+                                  (intern (format (car spec) kind))
+                                  (list :foreground (nth 1 spec) :background (nth 2 spec))))
+                               `(("diff-%s" ,ink ,line)
+                                 ("diff-refine-%s" ,ink ,word)
+                                 ("diff-indicator-%s" ,mark ,line)
+                                 ("agent-diff-%s" ,mark ,line)))))
+                          '(added removed)))))))))
+
+(defun agent-diff--retint (&rest _)
+  "Make the tints of every diff again, after a change of theme."
+  (dolist (buffer (agent-diff--buffers))
+    (with-current-buffer buffer (agent-diff--apply-tint))))
+
+(add-hook 'enable-theme-functions #'agent-diff--retint)
+
+;;;; Syntax highlighting
+;;
+;; diff-mode can highlight a hunk in its file's language, but finds the
+;; file from git's ---/+++ lines, which this buffer does not show.  So
+;; its own pass is off here, and this one finds the hunks, names the
+;; file and leaves the rest to `diff-syntax-fontify'.  Being a font-lock
+;; keyword it runs only on what is on screen, and again on a hunk whose
+;; text changed.
+
+(defun agent-diff--syntax-file (path old)
+  "Return the file name to highlight a hunk of PATH by.
+The file itself when it can be read: the whole of it is the surest
+context.  For the OLD side, whose text is not in it, and for a large
+file, a name that does not exist: `diff-syntax-fontify' then goes by
+the hunk's own lines, in the language the name implies."
+  (let* ((file (expand-file-name path agent-diff--root))
+         (size (file-attribute-size (file-attributes file))))
+    (if (and (not old) size (< size 1000000))
+        file
+      (expand-file-name path (expand-file-name ".agent-diff-no-such-dir" agent-diff--root)))))
+
+(defun agent-diff--highlight-hunk (beg end)
+  "Highlight the syntax of the hunk from BEG to END, unless it has been."
+  (unless (seq-some (lambda (ov) (overlay-get ov 'agent-diff-syntax)) (overlays-at beg))
+    (let ((path (car (agent-diff--heading-at beg)))
+          (done (make-overlay beg end)))
+      ;; Deleted when the hunk's text changes, so that it is done again.
+      (overlay-put done 'agent-diff-syntax t)
+      (overlay-put done 'evaporate t)
+      (overlay-put done 'modification-hooks
+                   (list (lambda (ov after &rest _) (unless after (delete-overlay ov)))))
+      (when (and path (<= (- end beg) agent-diff-syntax-max))
+        ;; A major mode that fails costs the colours, not the diff.
+        (ignore-errors
+          (let ((diff-font-lock-syntax 'hunk-also)
+                (diff-default-directory agent-diff--root)
+                (diff-vc-backend nil))
+            (cl-letf (((symbol-function 'diff-hunk-file-names)
+                       (lambda (&optional old) (list (agent-diff--syntax-file path old)))))
+              (diff-syntax-fontify beg end))))))))
+
+(defun agent-diff--font-lock-syntax (limit)
+  "Highlight the syntax of the hunks between point and LIMIT.
+A font-lock matcher that never matches."
+  (when agent-diff-syntax
+    (save-excursion
+      (save-match-data
+        (beginning-of-line)
+        (when (memq (char-after) '(?+ ?- ?\s ?\\))
+          (re-search-backward "^@@ " nil 'move))
+        (while (re-search-forward "^@@ " limit t)
+          (let ((beg (line-beginning-position)))
+            (forward-line 1)
+            (while (memq (char-after) '(?+ ?- ?\s ?\\))
+              (forward-line 1))
+            (let ((end (point)))
+              (save-excursion (agent-diff--highlight-hunk beg end))))))))
+  nil)
+
+(defun agent-diff-toggle-syntax ()
+  "Turn syntax highlighting on or off in this diff.
+`agent-diff-syntax' is the default for all of them."
+  (interactive)
+  (setq-local agent-diff-syntax (not agent-diff-syntax))
+  (remove-overlays (point-min) (point-max) 'agent-diff-syntax t)
+  (remove-overlays (point-min) (point-max) 'diff-mode 'syntax)
+  (font-lock-flush)
+  (message "Syntax highlighting %s" (if agent-diff-syntax "on" "off")))
 
 ;;;; Hunks: new, followed, reviewed
 
@@ -897,6 +1134,8 @@ FRESH is what `agent-diff--fresh-keys' returns."
                                   (save-excursion (goto-char beg) (line-end-position)))))
           (overlay-put ov 'agent-diff-reviewed t)
           (overlay-put ov 'face 'agent-diff-reviewed)
+          ;; Over the syntax colours, which would undo the dimming.
+          (overlay-put ov 'priority 10)
           (overlay-put mark 'agent-diff-reviewed t)
           (overlay-put mark 'after-string (propertize "  reviewed" 'face 'agent-diff-staged)))))))
 
@@ -958,53 +1197,98 @@ FRESH is what `agent-diff--fresh-keys' returns."
           ((< s 3600) (format "%dm" (/ s 60)))
           (t (format "%dh" (/ s 3600))))))
 
-(defun agent-diff--stat-text (baseline)
-  "Describe the totals against BASELINE for the header line."
-  (let* ((stat (assq baseline agent-diff--stats))
-         (name (pcase baseline ('head "HEAD") (b (symbol-name b))))
-         (text (concat name " "
-                       (if (cdr stat)
-                           (concat (propertize (format "+%d" (nth 1 stat)) 'face 'agent-diff-added)
-                                   " "
-                                   (propertize (format "−%d" (nth 2 stat)) 'face 'agent-diff-removed))
-                         (propertize "—" 'face 'shadow)))))
-    (if (eq baseline agent-diff--baseline)
-        (concat "[" (propertize name 'face 'bold) (substring text (length name)) "]")
-      text)))
+(defun agent-diff--baseline-label (baseline)
+  "Return the short name of BASELINE, for people."
+  (pcase baseline
+    ('head "HEAD")
+    ;; origin/main is "main", origin/master "master".
+    ('main (if (stringp agent-diff--main)
+               (file-name-nondirectory agent-diff--main)
+             "main"))
+    (b (symbol-name b))))
+
+(defun agent-diff-header-baselines ()
+  "Return the totals against each baseline, for a header line.
+A list of plists, in the order `agent-diff-cycle-baseline' takes them:
+:baseline, :label, :shown (non-nil for the one shown), :help, and
+:added, :removed and :files, nil when there is nothing to compare with."
+  (mapcar (lambda (b)
+            (let ((stat (cdr (assq b agent-diff--stats))))
+              (list :baseline b
+                    :label (agent-diff--baseline-label b)
+                    :shown (eq b agent-diff--baseline)
+                    :added (nth 0 stat) :removed (nth 1 stat) :files (nth 2 stat)
+                    :help (pcase b
+                            ('head "Everything not yet committed")
+                            ('turn "Since your last prompt to the active agent")
+                            ('session "Since the active agent's session began")
+                            ('main (if (stringp agent-diff--main)
+                                       (format "Since this branch left %s, committed or not"
+                                               agent-diff--main)
+                                     "No main branch found"))))))
+          agent-diff-baselines))
+
+(defun agent-diff-header-notes ()
+  "Return what else a header line says: an alist of (KIND . TEXT).
+KIND is `files', `folded', `agent', `reviewed', `follow', `updated',
+`busy', `watch' or `error'; those that do not apply are left out."
+  (let* ((n (nth 2 (agent-diff-totals agent-diff--all)))
+         (folded (seq-filter #'agent-diff--folded-p agent-diff--files))
+         (active (agent-diff--active))
+         (reviewed (agent-diff--reviewed-count)))
+    (delq nil
+          (list
+           (cons 'files (format "%d file%s" n (if (= n 1) "" "s")))
+           (and folded
+                (cons 'folded
+                      (format "%d folded (%d lines, S-TAB)" (length folded)
+                              (apply #'+ (mapcar (lambda (f) (+ (plist-get f :added)
+                                                                (plist-get f :removed)))
+                                                 folded)))))
+           (and active
+                (cons 'agent
+                      (concat (agent-diff--agent-label active)
+                              (if agent-diff--pinned " (picked)" "")
+                              (if agent-diff--only
+                                  (format ", only its %d" (length agent-diff--files)) ""))))
+           (and (> (car reviewed) 0)
+                (cons 'reviewed (format "%d/%d reviewed" (car reviewed) (cdr reviewed))))
+           (and agent-diff--follow (cons 'follow "following"))
+           (and agent-diff--updated
+                (cons 'updated (format "changed %s ago" (agent-diff--age agent-diff--updated))))
+           (and agent-diff--process
+                (cons 'busy (format "diffing against %s…"
+                                    (agent-diff--baseline-label agent-diff--baseline))))
+           (and agent-diff-fswatch-program (not (process-live-p agent-diff--watcher))
+                (cons 'watch "not watching files (fswatch?)"))
+           (and agent-diff--error (cons 'error agent-diff--error))))))
 
 (defun agent-diff--header ()
   "Return the header line."
-  (pcase-let ((`(,added ,removed ,n) (agent-diff-totals agent-diff--all)))
-    (ignore added removed)
-    (concat
-     " "
-     (mapconcat #'agent-diff--stat-text '(head turn session) "  ")
-     (format " · %d file%s" n (if (= n 1) "" "s"))
-     (let ((folded (seq-filter #'agent-diff--folded-p agent-diff--files)))
-       (if folded
-           (propertize (format " · %d folded (%d lines, S-TAB)" (length folded)
-                               (apply #'+ (mapcar (lambda (f) (+ (plist-get f :added)
-                                                                 (plist-get f :removed)))
-                                                  folded)))
-                       'face 'bold)
-         ""))
-     (if-let* ((active (agent-diff--active)))
-         (concat " · " (agent-diff--agent-label active)
-                 (if agent-diff--pinned " (picked)" "")
-                 (if agent-diff--only (format ", only its %d" (length agent-diff--files)) ""))
-       "")
-     (pcase-let ((`(,done . ,all) (agent-diff--reviewed-count)))
-       (if (> done 0) (format " · %d/%d reviewed" done all) ""))
-     (if agent-diff--follow " · following" "")
-     (if agent-diff--updated (format " · changed %s ago" (agent-diff--age agent-diff--updated)) "")
-     (if agent-diff--process
-         (propertize (format " · diffing against %s…"
-                             (pcase agent-diff--baseline ('head "HEAD") (b (symbol-name b))))
-                     'face 'bold)
-       "")
-     (if (or (null agent-diff-fswatch-program) (process-live-p agent-diff--watcher)) ""
-       (propertize " · not watching files (fswatch?)" 'face 'warning))
-     (if agent-diff--error (propertize (concat " · " agent-diff--error) 'face 'error) ""))))
+  (concat
+   " "
+   (mapconcat
+    (lambda (b)
+      (let* ((name (plist-get b :label))
+             (counts (if (plist-get b :added)
+                         (concat (propertize (format "+%d" (plist-get b :added))
+                                             'face 'agent-diff-added)
+                                 " "
+                                 (propertize (format "−%d" (plist-get b :removed))
+                                             'face 'agent-diff-removed))
+                       (propertize "—" 'face 'shadow))))
+        (if (plist-get b :shown)
+            (concat "[" (propertize name 'face 'bold) " " counts "]")
+          (concat name " " counts))))
+    (agent-diff-header-baselines) "  ")
+   (mapconcat (lambda (note)
+                (concat " · "
+                        (pcase (car note)
+                          ((or 'folded 'busy) (propertize (cdr note) 'face 'bold))
+                          ('watch (propertize (cdr note) 'face 'warning))
+                          ('error (propertize (cdr note) 'face 'error))
+                          (_ (cdr note)))))
+              (agent-diff-header-notes) "")))
 
 ;;;; Refreshing
 
@@ -1070,11 +1354,14 @@ While a refresh runs, one more is done once it ends."
             (errors (generate-new-buffer " *agent-diff-errors*" t))
             (process-environment
              (append (list (concat "GIT=" agent-diff-git-program)
+                           (concat "AGENT_DIFF_MAIN=" agent-diff-main-branch)
                            (concat "AGENT_DIFF_BASE" "=" (agent-diff--base-tree agent-diff--baseline))
                            (concat "AGENT_DIFF_STATS="
                                    (mapconcat
-                                    (lambda (b) (format "%s=%s" b (agent-diff--base-tree b)))
-                                    (seq-filter #'agent-diff--base-tree '(head turn session))
+                                    (lambda (b) (format "%s=%s" b (if (eq b 'main) "MAIN" (agent-diff--base-tree b))))
+                                    ;; main always: it may exist by now.
+                                    (seq-filter (lambda (b) (or (eq b 'main) (agent-diff--base-tree b)))
+                                                agent-diff-baselines)
                                     " ")))
                      process-environment)))
         (setq agent-diff--process
@@ -1171,9 +1458,10 @@ While a refresh runs, one more is done once it ends."
                 'face 'agent-diff-agent)))
 
 (defun agent-diff--base-tree (baseline)
-  "Return what to diff against for BASELINE: \"HEAD\" or a tree, or nil."
+  "Return what to diff against for BASELINE: \"HEAD\", \"MAIN\", a tree or nil."
   (pcase baseline
     ('head "HEAD")
+    ('main (and (not (eq agent-diff--main 'none)) "MAIN")) ; the script finds it
     ('turn (plist-get (agent-diff--agent (agent-diff--active)) :turn-tree))
     ('session (plist-get (agent-diff--agent (agent-diff--active)) :session-tree))))
 
@@ -1181,6 +1469,7 @@ While a refresh runs, one more is done once it ends."
   "Return the time the shown baseline starts at, in epoch seconds."
   (pcase agent-diff--baseline
     ('head (or agent-diff--head-time 0))
+    ('main (or agent-diff--main-time 0))
     ('turn (or (plist-get (agent-diff--agent (agent-diff--active)) :turn-at) 0))
     ('session (or (plist-get (agent-diff--agent (agent-diff--active)) :session-at) 0))))
 
@@ -1708,19 +1997,29 @@ changes, without a diff buffer."
     (agent-diff-show-level next)
     (message "Level %d: %s" next (pcase next (1 "files") (2 "files and hunks") (_ "everything")))))
 
+(defun agent-diff-set-baseline (baseline)
+  "Show the diff against BASELINE, one of `agent-diff-baselines'."
+  (interactive
+   (list (intern (completing-read "Diff against: " (mapcar #'symbol-name agent-diff-baselines)
+                                  nil t))))
+  (unless (agent-diff--base-tree baseline)
+    (user-error "Nothing to compare with for %s" (agent-diff--baseline-label baseline)))
+  (setq agent-diff--baseline baseline
+        agent-diff--seen nil
+        agent-diff--seen-lines nil)
+  (agent-diff-refresh))
+
 (defun agent-diff-cycle-baseline ()
-  "Show the next baseline: HEAD, then the turn, then the session."
+  "Show the next baseline: HEAD, the turn, the session, then the main branch.
+Those with nothing to compare with are passed over."
   (interactive)
-  (let* ((order '(head turn session))
-         (next (or (cadr (memq agent-diff--baseline order)) 'head)))
-    (unless (agent-diff--base-tree next)
-      (message "No %s snapshot for %s: its hook had not run yet; showing the next one" next
-               (if (agent-diff--active) (agent-diff--agent-label (agent-diff--active)) "any agent"))
-      (setq next (if (and (eq next 'turn) (agent-diff--base-tree 'session)) 'session 'head)))
-    (setq agent-diff--baseline next
-          agent-diff--seen nil
-          agent-diff--seen-lines nil)
-    (agent-diff-refresh)))
+  (let* ((after (cdr (memq agent-diff--baseline agent-diff-baselines)))
+         (next (or (seq-find #'agent-diff--base-tree after) 'head))
+         (skipped (seq-take-while (lambda (b) (not (eq b next))) after)))
+    (when skipped
+      (message "Nothing to compare with for %s"
+               (mapconcat #'agent-diff--baseline-label skipped ", ")))
+    (agent-diff-set-baseline next)))
 
 (defun agent-diff-pick-agent ()
   "Pick the active agent, or go back to following the last one to edit."
@@ -1886,6 +2185,7 @@ Signal an error with git's message if it fails."
   "x" #'agent-diff-revert
   "c" #'agent-diff-commit
   "f" #'agent-diff-follow-mode
+  "t" #'agent-diff-toggle-syntax
   "r" #'agent-diff-toggle-reviewed
   "R" #'agent-diff-toggle-reviewed-file
   "q" #'agent-diff-quit
@@ -1897,8 +2197,10 @@ Signal an error with git's message if it fails."
 \\{agent-diff-mode-map}"
   (setq-local buffer-read-only t
               diff-default-read-only t
-              header-line-format '(:eval (agent-diff--header))
+              header-line-format agent-diff-header-format
+              diff-font-lock-syntax nil ; see `agent-diff--font-lock-syntax'
               truncate-lines t)
+  (font-lock-add-keywords nil '((agent-diff--font-lock-syntax)) 'append)
   (add-hook 'kill-buffer-hook #'agent-diff--stop nil t))
 
 (defun agent-diff-buffer-name (root)

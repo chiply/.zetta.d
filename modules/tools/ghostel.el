@@ -805,32 +805,157 @@ repaints when it actually changed."
 
 ;; Zooming (text-scale) changes how many columns and rows fit in the
 ;; window, but ghostel resizes the terminal only when the window itself
-;; changes, so a zoomed terminal kept its old size: a shell got away
-;; with it (Emacs wraps the lines), tmux and other full-screen programs
-;; drew a shrunken or clipped screen that never rewrapped.  Resize it
-;; once the zoom settles: holding the key sends one resize, not one per
-;; step, which spares programs that redraw everything on SIGWINCH.
-(defvar zetta-ghostel-zoom-resize-delay 0.12
-  "Seconds after the last zoom step before the terminal is resized.")
+;; changes, so a zoomed terminal kept its old size: tmux and other
+;; full-screen programs drew a shrunken or clipped screen.  Resizing it
+;; alone is not enough: the font changes at once and the programs follow
+;; in their own time, so each step showed the old screen in the new font
+;; (tmux's right-hand pills adrift from the margin), then tmux's new one,
+;; then the program's.  So hold the display until they have caught up,
+;; and paint the font and the new layout as one.
+(defvar zetta-ghostel-zoom-limit 0.4
+  "Most seconds a zoom step waits for the terminal's programs to redraw.")
 
-(defvar zetta-ghostel--zoom-timer nil
-  "Pending resize after a zoom, or nil.")
+(defvar zetta-ghostel-zoom-quiet '(0.02 . 0.12)
+  "Seconds without a change that end the wait of a zoom step.
+The car counts while more input is waiting, as when the key is held
+down: long enough for tmux.  The cdr counts otherwise, and is long
+enough for a program that takes a moment to redraw.")
 
 (defun zetta-ghostel--resize-after-zoom ()
-  "Resize the terminals to fit their windows, soon; for `text-scale-mode-hook'."
-  (when (derived-mode-p 'ghostel-mode)
-    (when (timerp zetta-ghostel--zoom-timer)
-      (cancel-timer zetta-ghostel--zoom-timer))
-    (setq zetta-ghostel--zoom-timer
-          (run-with-timer zetta-ghostel-zoom-resize-delay nil
-                          (lambda ()
-                            (setq zetta-ghostel--zoom-timer nil)
-                            ;; What Emacs runs when a window changes:
-                            ;; each process's own sizing function, so
-                            ;; ghostel resizes the screen and the pty.
-                            (window--adjust-process-windows))))))
+  "Fit the terminal to its window, showing nothing until it is redrawn.
+For `text-scale-mode-hook'."
+  (when (and (derived-mode-p 'ghostel-mode)
+             (get-buffer-window nil t))
+    (let* ((inhibit-redisplay t)
+           (start (float-time))
+           (screen nil) (changed nil))
+      ;; What Emacs runs when a window changes: each process's own sizing
+      ;; function, so ghostel resizes the screen and the pty.
+      (window--adjust-process-windows)
+      (setq screen (buffer-hash))
+      (while (let* ((now (float-time)) (new (buffer-hash)))
+               (unless (equal new screen)
+                 (setq screen new changed now))
+               (and (< (- now start) zetta-ghostel-zoom-limit)
+                    (< (- now (or changed start))
+                       (cond ((not changed) (cdr zetta-ghostel-zoom-quiet))
+                             ((input-pending-p) (car zetta-ghostel-zoom-quiet))
+                             (t (cdr zetta-ghostel-zoom-quiet))))))
+        (accept-process-output nil 0.005)))
+    ;; Emacs skips the display while input waits; a held key should still
+    ;; show every step.
+    (redisplay t)))
 
 (add-hook 'text-scale-mode-hook #'zetta-ghostel--resize-after-zoom)
+
+;; Switching workspace rebuilds the windows (`window-state-put'), and in
+;; a new window Emacs has not drawn the tab line yet, so it assumes one
+;; text row: 16 px, where the SVG tab line takes 80.  The terminal was
+;; sized from that guess, 49 rows, and again at the true 46 a frame
+;; later, and tmux redrew the whole screen for each: the text jumped on
+;; every switch back.  Measure the bars instead of believing the guess,
+;; so the first size is the right one and nothing is resized at all.
+(defun zetta-ghostel--bar-shortfall (win)
+  "Pixels by which WIN's bars are taller than Emacs assumes so far."
+  (let ((start (window-start win))
+        (short 0))
+    (pcase-dolist (`(,bar . ,assumed)
+                   `((tab-line . ,(window-tab-line-height win))
+                     (header-line . ,(window-header-line-height win))
+                     (mode-line . ,(window-mode-line-height win))))
+      ;; 0 is a window without that bar.
+      (when (> assumed 0)
+        (let ((real (cdr (window-text-pixel-size win start start nil nil bar))))
+          (when (> real assumed)
+            (setq short (+ short (- real assumed)))))))
+    short))
+
+(defun zetta-ghostel--size-with-real-bars (fn process windows)
+  "Call FN on PROCESS and WINDOWS with window heights net of their real bars.
+Around advice for `ghostel--window-adjust-process-window-size'."
+  (let ((screen-lines (symbol-function 'window-screen-lines)))
+    (cl-letf (((symbol-function 'window-screen-lines)
+               (lambda ()
+                 (- (funcall screen-lines)
+                    (/ (or (ignore-errors
+                             (zetta-ghostel--bar-shortfall (selected-window)))
+                           0)
+                       (float (default-line-height)))))))
+      (funcall fn process windows))))
+
+(with-eval-after-load 'ghostel
+  (advice-add 'ghostel--window-adjust-process-window-size
+              :around #'zetta-ghostel--size-with-real-bars))
+
+;; Draw whole frames.  macOS hands a pty's output over 1 KB at a time, and
+;; a full screen is easily sixty pieces.  ghostel draws a fixed moment
+;; after the first of them, so it often drew half a frame, and the rest a
+;; moment later: scrolling or a program's output came down the screen like
+;; a slow download, the more so the smaller the text and the larger the
+;; screen.  tmux brackets its own repaints (`terminal-features ... sync' in
+;; ~/.tmux.conf, which ghostel honours) but passes on what programs print
+;; as it comes.  So while pieces still arrive, hold the draw.
+(defvar zetta-ghostel-burst-gap 0.012
+  "Seconds without output after which a burst of it counts as complete.")
+
+(defvar zetta-ghostel-burst-limit 0.12
+  "Most seconds to hold a draw; output that never pauses is drawn this often.")
+
+(defvar-local zetta-ghostel--burst nil
+  "The burst being waited for, or nil: (START . PENDING).
+PENDING is `ghostel--pending-output' as it was last looked at.")
+
+(defvar ghostel--redraw-timer)
+(defvar ghostel--pending-output)
+(defvar ghostel--force-next-redraw)
+(defvar ghostel--process)
+(defvar ghostel-immediate-redraw-threshold)
+
+(defun zetta-ghostel--drain (deadline)
+  "Read what the terminal's process has written so far, until DEADLINE.
+A timer due while Emacs was busy, painting say, runs before Emacs reads
+what came in the meantime, so that nothing new is pending does not mean
+that nothing came."
+  (when (process-live-p ghostel--process)
+    ;; The filter must only collect, not draw.
+    (let ((ghostel-immediate-redraw-threshold 0))
+      ;; The last argument: this process only, and no timers.
+      (while (and (< (float-time) deadline)
+                  (accept-process-output ghostel--process 0.002 nil 1))))))
+
+(defun zetta-ghostel--draw-whole-frames (fn buffer)
+  "Call FN, `ghostel--delayed-redraw', on BUFFER once its output pauses.
+A resize is drawn at once, and so is output that came in one small piece,
+such as the echo of a key."
+  (if (not (buffer-live-p buffer))
+      (funcall fn buffer)
+    (with-current-buffer buffer
+      (let* ((pending ghostel--pending-output)
+             (now (float-time))
+             (start (or (car zetta-ghostel--burst) now))
+             (end (+ start zetta-ghostel-burst-limit)))
+        (if (and pending
+                 ;; Not from the timer but forced: a resize.
+                 (or ghostel--redraw-timer (not ghostel--force-next-redraw))
+                 (or (cdr pending) (>= (length (car pending)) 1000))
+                 (< now end)
+                 (progn
+                   (zetta-ghostel--drain end)
+                   ;; Each piece is a new cons, so `eq' says none came.
+                   (not (eq ghostel--pending-output
+                            (cdr zetta-ghostel--burst)))))
+            (progn
+              (when (timerp ghostel--redraw-timer)
+                (cancel-timer ghostel--redraw-timer))
+              (setq zetta-ghostel--burst (cons start ghostel--pending-output)
+                    ghostel--redraw-timer
+                    (run-with-timer zetta-ghostel-burst-gap nil
+                                    #'ghostel--delayed-redraw buffer)))
+          (setq zetta-ghostel--burst nil)
+          (funcall fn buffer))))))
+
+(with-eval-after-load 'ghostel
+  (advice-add 'ghostel--delayed-redraw :around #'zetta-ghostel--draw-whole-frames))
 
 ;; The terminal gives every character a whole number of cells, but Emacs
 ;; draws each glyph at its font's own width: an emoji is about square,
@@ -844,11 +969,50 @@ repaints when it actually changed."
 ;; measured once per glyph, face and cell width, so a redraw only looks
 ;; up what it has seen before.
 ;;
-;; Box drawing, blocks and powerline separators are left alone: they
-;; join up with their neighbours, and padding them would break a line
-;; into dashes and scaling them would open gaps between rows.
-(defconst zetta-ghostel--fit-skip "\u2500-\u259F\uE0A0-\uE0D7"
+;; Box drawing, blocks and the other powerline glyphs are left alone:
+;; they join up with their neighbours, and padding them would break a
+;; line into dashes and scaling them would open gaps between rows.
+;;
+;; The powerline separators proper (U+E0B0-E0B7: arrows, round caps and
+;; their thin forms) are drawn instead, as SVGs the exact size of a cell.
+;; No font can do it: a Terminus cell is a tall narrow box, a pixel font
+;; draws the curves as stair steps, and a vector font's cap is neither
+;; that wide nor that tall -- it pushes the row right (the tmux status
+;; bar's right side ran off the window) and leaves square corners of
+;; background showing round the curve.
+(defconst zetta-ghostel--fit-skip "\u2500-\u259F\uE0A0-\uE0AF\uE0B8-\uE0D7"
   "Characters the glyph fitting never touches, for `skip-chars-forward'.")
+
+(defun zetta-ghostel--cap-svg (char w h fg bg)
+  "SVG source for powerline CHAR in a W by H cell, FG on BG (or clear)."
+  (let* ((m (/ h 2.0))
+         (shape
+          (pcase char
+            (#xe0b0 (format "<path d='M0 0L%d %s L0 %dZ' fill='%s'/>" w m h fg))
+            (#xe0b2 (format "<path d='M%d 0L0 %s L%d %dZ' fill='%s'/>" w m w h fg))
+            (#xe0b4 (format "<path d='M0 0A%d %s 0 0 1 0 %dZ' fill='%s'/>" w m h fg))
+            (#xe0b6 (format "<path d='M%d 0A%d %s 0 0 0 %d %dZ' fill='%s'/>" w w m w h fg))
+            (#xe0b1 (format "<path d='M0 0L%d %s L0 %d' %s/>" w m h "fill='none' stroke='%s'"))
+            (#xe0b3 (format "<path d='M%d 0L0 %s L%d %d' %s/>" w m w h "fill='none' stroke='%s'"))
+            (#xe0b5 (format "<path d='M0 0A%d %s 0 0 1 0 %d' %s/>" w m h "fill='none' stroke='%s'"))
+            (#xe0b7 (format "<path d='M%d 0A%d %s 0 0 0 %d %d' %s/>" w w m w h "fill='none' stroke='%s'")))))
+    (format "<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d' viewBox='0 0 %d %d'>%s%s</svg>"
+            w h w h
+            (if bg (format "<rect width='%d' height='%d' fill='%s'/>" w h bg) "")
+            (if (string-search "stroke='%s'" shape) (format shape fg) shape))))
+
+(defun zetta-ghostel--cap-spec (pos cell height)
+  "Display spec drawing the powerline separator at POS in a CELL by HEIGHT cell."
+  (let* ((face (get-text-property pos 'face))
+         (face (if (and (consp face) (keywordp (car face))) face nil))
+         (fg (or (plist-get face :foreground) (face-foreground 'default nil t)))
+         (bg (plist-get face :background)))
+    (when (plist-get face :inverse-video)
+      (setq fg (prog1 (or bg (face-background 'default nil t)) (setq bg fg))))
+    ;; Drawn at twice the size and shown at half: on a Retina screen
+    ;; that is one SVG pixel to a device pixel, so the curve is smooth.
+    (create-image (zetta-ghostel--cap-svg (char-after pos) (* 2 cell) (* 2 height) fg bg)
+                  'svg t :scale 0.5 :ascent 'center)))
 
 (defvar-local zetta-ghostel--fit-cache nil
   "Cell width the cache is for, and a table of glyph to display spec.")
@@ -880,11 +1044,19 @@ repaints when it actually changed."
         (puthash key spec cache)))
     spec))
 
+(defun zetta-ghostel--cap-spec-cached (pos cell height)
+  "`zetta-ghostel--cap-spec' at POS, from the fit cache when seen before."
+  (let* ((key (list (char-after pos) (get-text-property pos 'face) height))
+         (cache (cdr zetta-ghostel--fit-cache))
+         (spec (gethash key cache)))
+    (or spec (puthash key (zetta-ghostel--cap-spec pos cell height) cache))))
+
 (defun zetta-ghostel--fit-glyphs (beg end)
   "Make every non-ASCII glyph from BEG to END fill exactly its cells."
   (when-let* ((win (get-buffer-window nil t))
               ((display-graphic-p (window-frame win))))
-    (let ((cell (with-selected-window win (default-font-width))))
+    (let ((cell (with-selected-window win (default-font-width)))
+          (height (with-selected-window win (default-line-height))))
       (unless (eql cell (car zetta-ghostel--fit-cache))
         (setq zetta-ghostel--fit-cache (cons cell (make-hash-table :test #'equal))))
       (with-silent-modifications
@@ -902,7 +1074,10 @@ repaints when it actually changed."
               ;; Leave alone what has a display property of its own.
               (when (and (> cols 0)
                          (or (null display) (get-text-property start 'zetta-ghostel-fit)))
-                (if-let* ((spec (zetta-ghostel--fit-spec win start stop cols cell)))
+                (if-let* ((spec (if (and (= stop (1+ start))
+                                         (<= #xe0b0 (char-after start) #xe0b7))
+                                    (zetta-ghostel--cap-spec-cached start cell height)
+                                  (zetta-ghostel--fit-spec win start stop cols cell))))
                     ;; A fresh list each time: `min-width' spans text
                     ;; whose property is `eq', so glyphs must not share.
                     (add-text-properties start stop
@@ -1065,6 +1240,37 @@ With point back on the cursor the redraw that follows is free to move it."
           (funcall orig-fn event))
       (funcall orig-fn event))))
 
+;; The wheel acts on the terminal under the mouse, for the same reason
+;; and worse: Emacs looks a wheel event up in the buffer under the mouse,
+;; so it finds ghostel's intercept there, but runs it with the SELECTED
+;; window's buffer current.  With point in another window the intercept
+;; found no terminal, turned itself off in the wrong buffer and put the
+;; event back, to be looked up and intercepted again, forever: Emacs
+;; froze until C-g.  (With point in another terminal, that one scrolled.)
+(defun zetta-ghostel--scroll-in-target (orig-fn event)
+  "Call ORIG-FN with wheel EVENT in the buffer of the window under the mouse."
+  (let ((window (posn-window (event-start event))))
+    (if (and (window-live-p window)
+             (eq (buffer-local-value 'major-mode (window-buffer window))
+                 'ghostel-mode))
+        (with-current-buffer (window-buffer window)
+          (funcall orig-fn event))
+      (funcall orig-fn event))))
+
+(defun zetta-ghostel--reenable-scroll-from-elsewhere (&rest _)
+  "Turn this terminal's wheel intercept back on when it is not selected.
+After `ghostel--redispatch-scroll-event', which plans that on the
+terminal's own `pre-command-hook': the hook of a buffer that is not
+selected does not run."
+  (let ((terminal (current-buffer)))
+    (unless (eq terminal (window-buffer (selected-window)))
+      (letrec ((back (lambda ()
+                       (remove-hook 'pre-command-hook back)
+                       (when (buffer-live-p terminal)
+                         (with-current-buffer terminal
+                           (ghostel--reenable-scroll-intercept))))))
+        (add-hook 'pre-command-hook back)))))
+
 (defun zetta-ghostel-send-up ()
   "Send the up-arrow key to the ghostel terminal."
   (interactive)
@@ -1113,6 +1319,10 @@ With point back on the cursor the redraw that follows is free to move it."
                         (list '(ghostel-project "Ghostel"))))))))
 
   (advice-add 'ghostel--drop :around #'zetta-ghostel--drop-in-target)
+  (advice-add 'ghostel--scroll-intercept-up :around #'zetta-ghostel--scroll-in-target)
+  (advice-add 'ghostel--scroll-intercept-down :around #'zetta-ghostel--scroll-in-target)
+  (advice-add 'ghostel--redispatch-scroll-event :after
+              #'zetta-ghostel--reenable-scroll-from-elsewhere)
   (advice-add 'ghostel--set-cursor-style :around
               #'zetta-ghostel--evil-owns-cursor)
   (advice-add 'ghostel--redraw :after

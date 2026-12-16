@@ -1,12 +1,11 @@
 ;;; dimmer.el --- Configure dimmer -*- lexical-binding: t; -*-
 
-;; Disabled 2026-10-23 (OPTIMIZATIONS.org "Cut dimmer-mode"): it rewrote
-;; `face-remapping-alist' on every command and every window-configuration
-;; change, invalidating realized faces, and `solaire-global-mode' already
-;; encodes the focused/unfocused distinction.  Drop `:disabled' to bring it
-;; back; the package stays in the lockfile.
+;; Dims the windows that are not selected.  Off from 2026-10-23 to
+;; 2026-12-15 for the face remapping it does as focus moves (OPTIMIZATIONS.org
+;; "Cut dimmer-mode"); back on trial.  solaire-mode is no substitute: it
+;; tells file buffers from the rest, not the selected window.  `:disabled'
+;; turns it off again.
 (use-package dimmer
-  :disabled
   :demand
   :init
   (defun advise-dimmer-config-change-handler ()

@@ -17,8 +17,9 @@
 ;; is off screen catches up when it is shown again.
 ;;
 ;; Baselines: HEAD (default), the active agent's turn (since your last
-;; prompt to it) and its session; the header counts +/- against all
-;; three, the shown one in brackets.  New or changed hunks flash and
+;; prompt to it), its session, and main (since this branch left it).
+;; The header line has a row for each, with its +/-; the shown one is a
+;; chip, and clicking a row shows it.  New or changed hunks flash and
 ;; fade; reviewed hunks are dimmed until they change.  The hook snapshots the working
 ;; tree at session start and at each prompt.  The active agent is the
 ;; last one to edit, unless picked; file headings name who edited them;
@@ -34,11 +35,13 @@
 ;;   s / S  stage hunk / file          u / U  unstage hunk / file
 ;;   x      revert hunk (asks)         c      commit what is staged (Magit)
 ;;   r / R  hunk / file reviewed       f      follow the newest change
+;;   t      syntax highlighting on/off
 ;;   gr     refresh                    q      bury
 
 ;; Totals: `agent-diff-track-mode' counts what each agent changed this
 ;; turn and session.  The tmuxel sidebar shows them on agent rows (= on
-;; one opens its diff, against its turn), and the tab bar sums the turn
+;; one opens its diff, against its turn; C-RET opens its terminal with
+;; the diff in a sidebar beside it), and the tab bar sums the turn
 ;; (`zetta-tab-bar-svg--agent-diff' in line-utils.el).  Neutral faces:
 ;; chrome encodes prominence, not red and green.
 
@@ -83,9 +86,141 @@
       "x" #'agent-diff-revert
       "c" #'agent-diff-commit
       "f" #'agent-diff-follow-mode
+      "t" #'agent-diff-toggle-syntax
       "r" #'agent-diff-toggle-reviewed
       "R" #'agent-diff-toggle-reviewed-file
       "q" #'agent-diff-quit)))
+
+;;; The header line: a row for each baseline, then one of notes
+
+(defvar zetta-header-line-svg-font-size)
+(defvar zetta-header-line-svg-line-pad)
+(defvar zetta-header-line-svg-background)
+(defvar zetta-header-line-svg-pad)
+(defvar zetta-header-line-svg-pad-y)
+(defvar zetta-header-line-svg-margin-y)
+(defvar zetta-header-line-svg-right-margin)
+(defvar zetta-header-line-svg-char-advance-ratio)
+(defvar agent-diff-header-format)
+(declare-function agent-diff--header "agent-diff")
+(declare-function agent-diff-color "agent-diff")
+(declare-function agent-diff-header-baselines "agent-diff")
+(declare-function agent-diff-header-notes "agent-diff")
+(declare-function agent-diff-set-baseline "agent-diff")
+(declare-function svg-line-define "svg-line")
+(declare-function svg-line-seg "svg-line")
+(declare-function svg-line--render-zetta-agent-diff-header "svg-line")
+(declare-function zetta-readable-on "line-utils")
+(declare-function zetta-svg-line-font-for "line-utils")
+
+(defun zetta-agent-diff--header-baseline (b widths)
+  "Return the segments of baseline B, as `agent-diff-header-baselines' has it.
+WIDTHS are those of the label, added and removed columns."
+  (pcase-let* ((`(,label-w ,added-w ,removed-w) widths)
+               (baseline (plist-get b :baseline))
+               (shown (plist-get b :shown))
+               (files (plist-get b :files))
+               (quiet (or (bound-and-true-p brushup-fg-5) "#808080"))
+               (chip (or (bound-and-true-p brushup-fg) "#202020"))
+               (buffer (current-buffer))
+               (show (lambda ()
+                       (interactive)
+                       (with-current-buffer buffer (agent-diff-set-baseline baseline))))
+               (seg (lambda (key text &rest plist)
+                      (apply #'svg-line-seg text :id (list key baseline buffer)
+                             :help (plist-get b :help) :action show
+                             :action-help "show this diff" plist)))
+               (pad (lambda (text width)
+                      (concat (make-string (max 0 (- width (length text))) ?\s) text))))
+    (list (apply seg 'label (format " %s " (string-pad (plist-get b :label) label-w))
+                 (if shown
+                     (list :bg chip :color (zetta-readable-on chip) :weight "bold")
+                   (list :color quiet)))
+          (if (null files)
+              (funcall seg 'none (concat "  " (funcall pad "—" added-w)) :color quiet)
+            (svg-line-segs
+             (funcall seg 'added
+                      (concat "  " (funcall pad (format "+%d" (plist-get b :added)) added-w))
+                      :color (or (agent-diff-color 'added 'ink) quiet))
+             (funcall seg 'removed
+                      (concat " " (funcall pad (format "−%d" (plist-get b :removed)) removed-w))
+                      :color (or (agent-diff-color 'removed 'ink) quiet))
+             (funcall seg 'files (format "  %d file%s" files (if (= files 1) "" "s"))
+                      :color quiet))))))
+
+(defun zetta-agent-diff--header-notes-row (notes)
+  "Return the row of NOTES, as `agent-diff-header-notes' has them.
+The active agent on the left; on the right what is wrong, else what is
+folded, reviewed and followed.  No clock: the latest edits, at the top
+of the buffer, have their times."
+  (let* ((text (lambda (kinds)
+                 (substring-no-properties
+                  (mapconcat #'identity
+                             (delq nil (mapcar (lambda (k) (alist-get k notes)) kinds))
+                             " · "))))
+         (wrong (funcall text '(error watch)))
+         (agent (truncate-string-to-width (funcall text '(agent)) 36 nil nil "…"))
+         (seg (lambda (key shown help color)
+                (svg-line-seg shown :id (list 'note key (current-buffer))
+                              :help help :color color)))
+         ;; What the agent leaves of the row, in characters.
+         (char (* (zetta-agent-diff--header-font-size)
+                  (max 0.5 (or zetta-header-line-svg-char-advance-ratio 0.6))
+                  (if (fboundp 'svg-line--text-scale) (svg-line--text-scale) 1)))
+         (room (max 8 (- (floor (window-pixel-width) char) (length agent) 8)))
+         (right (if (string-empty-p wrong) (funcall text '(folded reviewed follow)) wrong)))
+    (cons (list (funcall seg 'agent (concat " " agent) "The active agent: a picks one"
+                         (or (bound-and-true-p brushup-fg-1) "#333333"))
+                ;; After the agent, where it moves nothing.
+                (and (alist-get 'busy notes) " …"))
+          (list (funcall seg 'state (truncate-string-to-width right room nil nil "…") right
+                         (or (and (not (string-empty-p wrong)) (face-foreground 'error nil t))
+                             (bound-and-true-p brushup-fg-4) "#808080"))))))
+
+(defun zetta-agent-diff--header-lines ()
+  "Return the rows of a diff's header line: (LEFT . RIGHT) each.
+One for each baseline, then one for what holds whichever is shown."
+  (let* ((baselines (agent-diff-header-baselines))
+         (width (lambda (f) (apply #'max 1 (mapcar (lambda (b) (length (funcall f b))) baselines))))
+         (widths (list (funcall width (lambda (b) (plist-get b :label)))
+                       (funcall width (lambda (b) (format "+%d" (or (plist-get b :added) 0))))
+                       (funcall width (lambda (b) (format "−%d" (or (plist-get b :removed) 0)))))))
+    (append (mapcar (lambda (b) (list (zetta-agent-diff--header-baseline b widths)))
+                    baselines)
+            (list (zetta-agent-diff--header-notes-row (agent-diff-header-notes))))))
+
+(defun zetta-agent-diff--header-font-size ()
+  "Return the size of the diff header's text: a little under the header line's.
+It has five rows where that has two, and a sidebar's width."
+  (max 8 (- (or (bound-and-true-p zetta-header-line-svg-font-size) 15) 2)))
+
+(with-eval-after-load 'svg-line
+  (svg-line-define 'zetta-agent-diff-header
+    :target 'header-line
+    :layout 'lines
+    :width 'window
+    :content #'zetta-agent-diff--header-lines
+    :font (lambda () (zetta-svg-line-font-for :header-line))
+    :font-size #'zetta-agent-diff--header-font-size
+    :line-pad (lambda () zetta-header-line-svg-line-pad)
+    :background (lambda () zetta-header-line-svg-background)
+    :pad (lambda () zetta-header-line-svg-pad)
+    :pad-y (lambda () zetta-header-line-svg-pad-y)
+    :margin-y (lambda () zetta-header-line-svg-margin-y)
+    :right-margin (lambda () zetta-header-line-svg-right-margin)
+    :char-advance-ratio (lambda () zetta-header-line-svg-char-advance-ratio)
+    :foreground (lambda () (or (bound-and-true-p brushup-fg-3)
+                               (face-foreground 'default nil t) "#cccccc"))))
+
+(defun zetta-agent-diff--header ()
+  "Return a diff's header line: the SVG one where images can be shown."
+  (if (and (display-graphic-p)
+           (fboundp 'svg-line--render-zetta-agent-diff-header)
+           (boundp 'zetta-header-line-svg-char-advance-ratio))
+      (svg-line--render-zetta-agent-diff-header)
+    (agent-diff--header)))
+
+(setq agent-diff-header-format '(:eval (zetta-agent-diff--header)))
 
 ;;; The sidebar and the tab bar
 
@@ -101,9 +236,12 @@
   "The changes of the agent in tmuxel PANE: this turn, and the session's."
   (when-let* ((totals (and (fboundp 'agent-diff-pane-totals)
                            (agent-diff-pane-totals (tmuxel-pane-id pane)))))
-    (let ((turn (plist-get totals :turn))
-          (session (plist-get totals :session)))
-      (when (or (and turn (> (nth 2 turn) 0)) (and session (> (nth 2 session) 0)))
+    (let* ((some (lambda (counts)
+                   ;; No lines either way is nothing to show.
+                   (and counts (< 0 (+ (nth 0 counts) (nth 1 counts))) counts)))
+           (turn (funcall some (plist-get totals :turn)))
+           (session (funcall some (plist-get totals :session))))
+      (when (or turn session)
         (propertize
          (concat (if turn (format "+%d −%d" (nth 0 turn) (nth 1 turn)) "")
                  (if (and session (not (equal session turn)))
@@ -129,12 +267,171 @@ For an agent that has edited nothing, the diff of its pane's repository."
         (agent-diff (tmuxel-pane-path pane))))
      (t (user-error "Not on a pane or an agent")))))
 
+;;; The terminal and its diff together: C-RET in the sidebar
+
+(defvar agent-diff--pinned)
+(defvar agent-diff--baseline)
+(defvar agent-diff--root)
+(defvar tmuxel-sidebar-companion-function)
+(declare-function agent-diff "agent-diff")
+(declare-function agent-diff-buffer "agent-diff")
+(declare-function agent-diff-refresh "agent-diff")
+(declare-function agent-diff-root "agent-diff")
+(declare-function agent-diff-show-agent "agent-diff")
+(declare-function agent-diff--active "agent-diff")
+(declare-function tmuxel-sidebar-open "tmuxel-sidebar")
+(declare-function tmuxel-buffers "tmuxel-terminal")
+(declare-function tmuxel-settle "tmuxel-terminal")
+(defvar tmuxel-settle-time)
+(declare-function tmuxel--window-of "tmuxel-terminal")
+(declare-function tmuxel-pane-active "tmuxel-tmux")
+(declare-function tmuxel-snapshot-window-panes "tmuxel-tmux")
+(declare-function tmuxel-window-id "tmuxel-tmux")
+(declare-function tmuxel-window-session-id "tmuxel-tmux")
+
+(defvar zetta-agent-diff-display-action
+  '((display-buffer-reuse-window
+     display-buffer-reuse-mode-window
+     display-buffer-in-side-window)
+    (mode . agent-diff-mode)
+    (side . right)
+    (slot . 0)
+    (window-width . 58)
+    (preserve-size . (t . nil))
+    (window-parameters . ((no-delete-other-windows . t))))
+  "How `zetta-tmuxel-open-with-diff' shows a diff.
+In the window that already shows one, if any, so going from agent to
+agent swaps the diff in place; else in a sidebar on the right.")
+
+(defvar-local zetta-agent-diff--opened-for nil
+  "What this diff was opened for from the sidebar: (PANE-ID . SID).
+SID is the agent it was pinned to, or nil.  It counts only while the
+diff is still pinned to SID: after picking another agent in the diff,
+it is that agent's.")
+
+;; The mode starts once per buffer, so this is the size a diff opens at
+;; the first time; showing it again keeps the size you gave it.
+(defun zetta-agent-diff--initial-scale ()
+  "Start a diff two text sizes down, to fit a sidebar."
+  (text-scale-set -2))
+(add-hook 'agent-diff-mode-hook #'zetta-agent-diff--initial-scale)
+
+(defun zetta-agent-diff--row-pane ()
+  "Return the `tmuxel-pane' of the sidebar row at point, or nil.
+For a window or session, its agent's pane, else its active one; for a
+subagent or background command, the pane of the agent it is under."
+  (let ((target (get-text-property (point) 'tmuxel-target))
+        (snap tmuxel-sidebar--snap))
+    (when (and target (string-prefix-p "task:" target))
+      (save-excursion
+        (while (and (string-prefix-p "task:" (or target "task:"))
+                    (zerop (forward-line -1)))
+          (setq target (get-text-property (point) 'tmuxel-target)))))
+    (cond
+     ((null target) nil)
+     ((string-prefix-p "%" target)
+      (seq-find (lambda (p) (equal (tmuxel-pane-id p) target))
+                (tmuxel-snapshot-panes snap)))
+     (t (when-let* ((window (car (tmuxel--window-of target snap)))
+                    (panes (tmuxel-snapshot-window-panes
+                            snap (tmuxel-window-session-id window)
+                            (tmuxel-window-id window))))
+          (or (seq-find (lambda (p) (agent-diff-pane-totals (tmuxel-pane-id p))) panes)
+              (seq-find #'tmuxel-pane-active panes)
+              (car panes)))))))
+
+(defun zetta-agent-diff--show-beside (pane)
+  "Show the diff that goes with tmux PANE in the diff sidebar.
+Its agent's, against its turn; for a pane whose agent has edited
+nothing, its repository's against HEAD.  A diff already open for PANE
+is shown as you left it."
+  (let* ((id (tmuxel-pane-id pane))
+         (totals (agent-diff-pane-totals id))
+         (sid (plist-get totals :sid))
+         (root (or (plist-get totals :root)
+                   (and (tmuxel-pane-path pane) (agent-diff-root (tmuxel-pane-path pane)))
+                   (user-error "No diff: this pane is not in a git repository")))
+         (buffer (agent-diff-buffer root))
+         (display-buffer-overriding-action zetta-agent-diff-display-action))
+    (with-current-buffer buffer
+      (cond
+       ((and (equal zetta-agent-diff--opened-for (cons id sid))
+             (equal agent-diff--pinned sid))
+        (display-buffer buffer))
+       (sid (agent-diff-show-agent root sid 'turn))
+       (t
+        ;; Not some other agent's view of the repository.
+        (setq agent-diff--pinned nil
+              agent-diff--baseline 'head)
+        (agent-diff-refresh)
+        (display-buffer buffer))))
+    (with-current-buffer buffer
+      (setq zetta-agent-diff--opened-for (cons id agent-diff--pinned)))))
+
+(defun zetta-tmuxel-open-with-diff ()
+  "Open the sidebar row at point, and its diff in a sidebar on the right.
+You end up in the terminal, as with RET."
+  (interactive)
+  (require 'agent-diff)
+  (let ((pane (zetta-agent-diff--row-pane))
+        (terminals (tmuxel-buffers))
+        (windows (length (window-list)))
+        ;; Both at once: nothing is drawn until the diff is there and the
+        ;; terminal has its final, narrower size.
+        (inhibit-redisplay t))
+    (let ((tmuxel-settle-time nil))
+      (tmuxel-sidebar-open))
+    (let ((terminal (selected-window)))
+      (unwind-protect
+          ;; No diff to show is no reason to lose the terminal.
+          (condition-case err
+              (if pane
+                  (zetta-agent-diff--show-beside pane)
+                (message "No pane on this row to diff"))
+            (user-error (message "%s" (error-message-string err))))
+        ;; Recorded, so the terminal is the window you were last in.
+        (when (window-live-p terminal)
+          (select-window terminal)
+          ;; Swapping one open terminal for another has nothing to wait for.
+          (when (and (fboundp 'tmuxel-settle)
+                     (or (not (memq (window-buffer) terminals))
+                         (/= windows (length (window-list)))))
+            (tmuxel-settle (window-buffer))))))))
+
+(defun zetta-agent-diff--on-screen-p (pane)
+  "Return non-nil when a diff on screen is the one of tmux PANE.
+For `tmuxel-sidebar-companion-function'."
+  (let ((id (tmuxel-pane-id pane))
+        (path (tmuxel-pane-path pane)))
+    (seq-some
+     (lambda (buffer)
+       (with-current-buffer buffer
+         (and (derived-mode-p 'agent-diff-mode)
+              (get-buffer-window buffer 'visible)
+              (let ((sid (or agent-diff--pinned
+                             (and (not (eq agent-diff--baseline 'head))
+                                  (agent-diff--active)))))
+                (cond
+                 ((and zetta-agent-diff--opened-for
+                       (equal (cdr zetta-agent-diff--opened-for) agent-diff--pinned))
+                  (equal id (car zetta-agent-diff--opened-for)))
+                 ;; An agent's view belongs to that agent's pane.
+                 (sid (equal sid (plist-get (agent-diff-pane-totals id) :sid)))
+                 ;; The repository's, to everyone working in it.
+                 (t (and path agent-diff--root
+                         (string-prefix-p agent-diff--root
+                                          (file-name-as-directory path)))))))))
+     (buffer-list))))
+
 (with-eval-after-load 'tmuxel-sidebar
   (add-hook 'tmuxel-sidebar-agent-functions #'zetta-agent-diff--sidebar-totals)
+  (setq tmuxel-sidebar-companion-function #'zetta-agent-diff--on-screen-p)
   (keymap-set tmuxel-sidebar-mode-map "=" #'zetta-agent-diff-sidebar-open)
+  (keymap-set tmuxel-sidebar-mode-map "C-<return>" #'zetta-tmuxel-open-with-diff)
   (with-eval-after-load 'evil
     (evil-define-key* '(normal motion) tmuxel-sidebar-mode-map
-      "=" #'zetta-agent-diff-sidebar-open)))
+      "=" #'zetta-agent-diff-sidebar-open
+      (kbd "C-<return>") #'zetta-tmuxel-open-with-diff)))
 
 ;; The tab bar draws on redisplay: ask for one when the totals change.
 (add-hook 'agent-diff-totals-changed-hook (lambda () (force-mode-line-update t)))

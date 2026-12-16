@@ -835,6 +835,10 @@ all 11 handlers and re-triggers git-gutter, with the loop broken by a
 *Applied [2026-10-23]: `:disabled' on the use-package (ui/dimmer.el); the package stays in
 the lockfile and one deleted line brings it back.*
 
+*Reversed [2026-12-15]: back on by choice.  =solaire-mode= marks file buffers, not the
+selected window, so nothing had replaced it.  Measured with three windows: 57 ms against
+38 ms per window switch, redraw included, and 0.1 ms per command.*
+
 ** DONE Dead and latent hook entries
 :PROPERTIES:
 :FOUND:    [2026-09-08]

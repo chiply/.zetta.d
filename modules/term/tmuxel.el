@@ -8,7 +8,9 @@
 ;; Not pinned in elpaca-lock.el (`zetta-unpinned-packages'): it tracks
 ;; main.  M-x elpaca-update RET tmuxel pulls the latest.
 ;;
-;; Keys: , T is the prefix (`tmuxel-command-map'):
+;; Keys: , RET is a new shell, at the end of tmux session 0, in the
+;; directory you are in (`tmuxel-terminal').
+;; , T is the prefix (`tmuxel-command-map'):
 ;;   , T w  tree (like PREFIX w)    , T s  sessions    , T p  panes
 ;;   , T a  act on a target         , T r/R rename window/session
 ;;   , T c/C new window/session     , T < / >  move window left/right
@@ -393,7 +395,7 @@ so, and the preview is the project's file; nothing starts before RET."
 (use-package tmuxel
   :ensure (:host github :repo "chiply/tmuxel")
   :commands (tmuxel-switch tmuxel-switch-session tmuxel-switch-pane tmuxel-act
-             tmuxel-list tmuxel-project tmuxel-send-dwim tmuxel-yank)
+             tmuxel-list tmuxel-project tmuxel-send-dwim tmuxel-yank tmuxel-terminal)
   :general
   ;; Bound to the symbol, not general's (:keymap ... :package ...) form:
   ;; tmuxel's autoloads declare `tmuxel-command-map' a keymap autoload, so
@@ -401,7 +403,8 @@ so, and the preview is the project's file; nothing starts before RET."
   ;; form rebinds `this-command-keys' (", T") inside launch-map, where ","
   ;; is ace-window, and fails with "starts with non-prefix key ,".
   (:keymaps 'launch-map
-   "T" '(tmuxel-command-map :which-key "tmux"))
+   "T" '(tmuxel-command-map :which-key "tmux")
+   "RET" '(tmuxel-terminal :which-key "new terminal"))
   :init
   ;; At init, not :config: C-x b should list tmux windows before any
   ;; tmuxel command has loaded the package.
@@ -409,6 +412,8 @@ so, and the preview is the project's file; nothing starts before RET."
     (require 'tmuxel-consult)
     (add-to-list 'consult-buffer-sources 'tmuxel-consult-source 'append))
   :custom
+  ;; Where , RET opens a shell.
+  (tmuxel-terminal-session "0")
   ;; The tmux tree is a low-level map of what runs; open it when wanted.
   (tmuxel-sidebar-initially-folded '(tmux))
   ;; At the default 42 the names and the third line were cut short.

@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.12](https://github.com/chiply/.zetta.d/compare/v0.2.11...v0.2.12) (2026-12-16)
+
+
+### Features
+
+* **agent-diff:** syntax colours, faint tints, a multi-line header, and the branch against main as a baseline ([1719650](https://github.com/chiply/.zetta.d/commit/1719650f294d953bf188512955e91c5a3d93176d))
+* calmer terminals, a richer tmuxel sidebar and agent diff ([#160](https://github.com/chiply/.zetta.d/issues/160)) ([1719650](https://github.com/chiply/.zetta.d/commit/1719650f294d953bf188512955e91c5a3d93176d))
+* **tmuxel:** open a terminal with its diff beside it in one go ([1719650](https://github.com/chiply/.zetta.d/commit/1719650f294d953bf188512955e91c5a3d93176d))
+* **tmuxel:** the sidebar in Monaspace, with bars in the margin, J and K between top-level rows, finished tasks grouped, idle agents faded and a spinner on whatever is working ([1719650](https://github.com/chiply/.zetta.d/commit/1719650f294d953bf188512955e91c5a3d93176d))
+* **ui:** turn dimmer back on ([1719650](https://github.com/chiply/.zetta.d/commit/1719650f294d953bf188512955e91c5a3d93176d))
+
+
+### Bug Fixes
+
+* **ghostel:** draw whole frames, so that scrolling and output no longer load from the top down ([1719650](https://github.com/chiply/.zetta.d/commit/1719650f294d953bf188512955e91c5a3d93176d))
+* **ghostel:** wheel freeze, size jumps and powerline caps ([1719650](https://github.com/chiply/.zetta.d/commit/1719650f294d953bf188512955e91c5a3d93176d))
+* **ghostel:** zoom in one step, the font and the new layout together ([1719650](https://github.com/chiply/.zetta.d/commit/1719650f294d953bf188512955e91c5a3d93176d))
+
 ## [0.2.11](https://github.com/chiply/.zetta.d/compare/v0.2.10...v0.2.11) (2026-12-15)
 
 

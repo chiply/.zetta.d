@@ -262,12 +262,14 @@ few steps, the tree barely there."
     (set-face-attribute 'tmuxel-sidebar-fold nil :foreground brushup-fg-5 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-detail nil :foreground brushup-fg-5 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-model nil :foreground brushup-fg-3 :inherit nil)
-    (set-face-attribute 'tmuxel-sidebar-subagent nil :foreground brushup-fg-2)
-    (set-face-attribute 'tmuxel-sidebar-command nil :foreground brushup-fg-2)
-    ;; Down the ladder with the hours; only the last step loses its weight.
-    (set-face-attribute 'tmuxel-sidebar-old nil :foreground brushup-fg-3 :inherit nil)
-    (set-face-attribute 'tmuxel-sidebar-older nil
-                        :foreground brushup-fg-5 :inherit nil :weight 'normal)
+    ;; Bold is an agent with a window of its own, whoever started it.
+    ;; What runs inside one stays back.
+    (set-face-attribute 'tmuxel-sidebar-subagent nil :foreground brushup-fg-4 :weight 'normal)
+    (set-face-attribute 'tmuxel-sidebar-command nil :foreground brushup-fg-4 :weight 'normal)
+    ;; Prominence, not hue: waiting stands out, shared files whisper.
+    (set-face-attribute 'tmuxel-sidebar-link-waits nil :foreground brushup-fg-1 :inherit nil)
+    (set-face-attribute 'tmuxel-sidebar-link-message nil :foreground brushup-fg-4 :inherit nil)
+    (set-face-attribute 'tmuxel-sidebar-link-files nil :foreground brushup-fg-5 :inherit nil)
     ;; The bars are images, with the old theme's colours in them.
     (when-let* ((sidebar (get-buffer "*tmuxel-sidebar*")))
       (with-current-buffer sidebar (zetta-tmuxel--margin-draw)))))
@@ -307,7 +309,14 @@ few steps, the tree barely there."
   ;; measurable CPU; twelve cost some.
   (tmuxel-sidebar-spinner (mapcar #'char-to-string (number-sequence #xF0A9E #xF0AA5)))
   (tmuxel-sidebar-spinner-interval 0.25)
-  (tmuxel-sidebar-fade '((3600 . tmuxel-sidebar-old) (86400 . tmuxel-sidebar-older)))
+  ;; Who waits for whom, who wrote to whom, and who edits the same files
+  ;; (modules/tools/agent-diff.el), as rails beside the agents.
+  (tmuxel-sidebar-links 4)
+  ;; The arrow is in the sidebar's font, if not in the frame's.
+  (tmuxel-sidebar-link-kinds
+   '((waits :face tmuxel-sidebar-link-waits :heavy t :arrow "◂")
+     (message :face tmuxel-sidebar-link-message :arrow "◂" :relatives nil)
+     (files :face tmuxel-sidebar-link-files)))
   :config
   (tmuxel-mode 1)
   (add-hook 'tmuxel-icon-functions #'zetta-tmuxel-icon)

@@ -250,6 +250,88 @@ It has five rows where that has two, and a sidebar's width."
          'face 'tmuxel-sidebar-detail
          'help-echo "Lines this agent changed this turn; Σ: this session")))))
 
+;; Agents that edited the same files lately are linked in the sidebar:
+;; they may be about to clash.  From the hook's logs, one per repository.
+(defvar zetta-agent-diff-shared-seconds 3600
+  "How long an edit counts towards two agents sharing a file.")
+
+(defvar zetta-agent-diff--edits (make-hash-table :test #'equal)
+  "What was read from each log: FILE to (STAMP . EDITS).
+EDITS are (PATH PANE START END).")
+
+(defvar agent-diff-log-directory)
+
+(defun zetta-agent-diff--log-edits (file)
+  "Return the edits logged in FILE, read again only when it changed."
+  (let* ((attrs (file-attributes file))
+         (stamp (list (file-attribute-modification-time attrs) (file-attribute-size attrs)))
+         (known (gethash file zetta-agent-diff--edits)))
+    (if (equal (car known) stamp)
+        (cdr known)
+      (let (edits)
+        (with-temp-buffer
+          ;; The end is enough: a line is some 200 bytes.
+          (insert-file-contents file nil (max 0 (- (file-attribute-size attrs) 200000))
+                                (file-attribute-size attrs))
+          (while (not (eobp))
+            (when (looking-at-p "{\"event\":\"edit\"")
+              (when-let* ((edit (ignore-errors
+                                  (json-parse-buffer :object-type 'plist)))
+                          (pane (plist-get edit :pane))
+                          ((not (equal pane "")))
+                          (end (plist-get edit :at)))
+                (push (list (plist-get edit :path) pane
+                            (or (plist-get edit :start)
+                                ;; Before the hook logged it.
+                                (if (equal (plist-get edit :tool) "Bash") (- end 600) end))
+                            end)
+                      edits)))
+            (forward-line 1)))
+        (puthash file (cons stamp edits) zetta-agent-diff--edits)
+        edits))))
+
+(defun zetta-agent-diff--shared (edits panes)
+  "Return the pairs of PANES that both edited a file, by EDITS.
+An edit put down to a shell command is left out when another agent
+edited the file while it ran: the hook cannot tell the two apart."
+  (let ((by-path (seq-group-by #'car edits)) pairs)
+    (pcase-dolist (`(,_ . ,all) by-path)
+      (let ((owners
+             (seq-uniq
+              (delq nil
+                    (mapcar
+                     (pcase-lambda (`(,_ ,pane ,start ,end))
+                       (and (member pane panes)
+                            (or (= start end)
+                                (not (seq-some
+                                      (pcase-lambda (`(,_ ,other ,from ,to))
+                                        (and (not (equal other pane))
+                                             (<= from (1+ end)) (>= to (1- start))))
+                                      all)))
+                            pane))
+                     all)))))
+        (while (cdr owners)
+          (let ((one (pop owners)))
+            (dolist (two owners)
+              (cl-pushnew (sort (list one two) #'string<) pairs :test #'equal))))))
+    pairs))
+
+(defun zetta-agent-diff-file-links (agents)
+  "Return links between the tmuxel panes AGENTS that edited the same files.
+For `tmuxel-sidebar-link-functions'."
+  (let ((panes (mapcar #'tmuxel-pane-id agents))
+        (since (- (float-time) zetta-agent-diff-shared-seconds)))
+    (when (and (cdr panes) (boundp 'agent-diff-log-directory)
+               (file-directory-p agent-diff-log-directory))
+      (seq-uniq
+       (mapcan (lambda (file)
+                 (mapcar (lambda (pair) (append pair '(files)))
+                         (zetta-agent-diff--shared
+                          (seq-filter (lambda (edit) (> (nth 3 edit) since))
+                                      (zetta-agent-diff--log-edits file))
+                          panes)))
+               (directory-files agent-diff-log-directory t "\\.jsonl\\'"))))))
+
 (defun zetta-agent-diff-sidebar-open ()
   "Open the diff of the agent on this sidebar row, against its turn.
 For an agent that has edited nothing, the diff of its pane's repository."
@@ -426,6 +508,7 @@ For `tmuxel-sidebar-companion-function'."
 (with-eval-after-load 'tmuxel-sidebar
   (add-hook 'tmuxel-sidebar-agent-functions #'zetta-agent-diff--sidebar-totals)
   (setq tmuxel-sidebar-companion-function #'zetta-agent-diff--on-screen-p)
+  (add-hook 'tmuxel-sidebar-link-functions #'zetta-agent-diff-file-links)
   (keymap-set tmuxel-sidebar-mode-map "=" #'zetta-agent-diff-sidebar-open)
   (keymap-set tmuxel-sidebar-mode-map "C-<return>" #'zetta-tmuxel-open-with-diff)
   (with-eval-after-load 'evil

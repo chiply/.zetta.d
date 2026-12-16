@@ -17,6 +17,8 @@
 ;;   , T t  pick the pane to send to
 ;;   , T y  pane output as a searchable buffer (next-error works)
 ;;   , T P  yank a tmux paste buffer, T Y  copy region to tmux
+;;   , T i  tmuxinator project: open its session, starting it if need be
+;;          (tmux's own PREFIX P, with the project's file as preview)
 ;;   , T n  jump to the agent that wants you (blocked, then done)
 ;;   , T b  sidebar: agents, then every session/window/pane with a status
 ;;          (agent state, failed, serving :PORT, running, ok, idle).
@@ -280,6 +282,114 @@ few steps, the tree barely there."
   "The icon of tmuxel candidate CAND and a space, for completion UIs."
   (concat (or (tmuxel-candidate-icon cand) " ") " "))
 
+;;; tmuxinator projects
+
+(declare-function consult--read "consult")
+(declare-function consult--file-preview "consult")
+(declare-function tmuxel-snapshot "tmuxel-tmux")
+(declare-function tmuxel-snapshot-sessions "tmuxel-tmux")
+(declare-function tmuxel-session-name "tmuxel-tmux")
+(declare-function tmuxel-session-id "tmuxel-tmux")
+(declare-function tmuxel-open "tmuxel-terminal")
+
+(defun zetta-tmuxinator--directories ()
+  "Return the directories tmuxinator reads projects from, existing ones."
+  (seq-filter #'file-directory-p
+              (delq nil (list (getenv "TMUXINATOR_CONFIG")
+                              (expand-file-name "tmuxinator" (or (getenv "XDG_CONFIG_HOME")
+                                                                 "~/.config"))
+                              (expand-file-name "~/.tmuxinator")))))
+
+(defun zetta-tmuxinator--field (file key)
+  "Return the value of top-level KEY in project FILE, or nil."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (when (re-search-forward
+           (concat "^" (regexp-quote key) ":[ \t]*[\"']?\\([^\"'#\n]+\\)") nil t)
+      (string-trim (match-string 1)))))
+
+(defun zetta-tmuxinator--projects ()
+  "Return the tmuxinator projects, as (NAME . FILE).
+NAME is what `tmuxinator start' takes: the file's, below its directory."
+  (seq-uniq
+   (mapcan (lambda (dir)
+             (mapcar (lambda (file)
+                       (cons (file-name-sans-extension (file-relative-name file dir)) file))
+                     (directory-files-recursively dir "\\`[^.].*\\.ya?ml\\'")))
+           (zetta-tmuxinator--directories))
+   (lambda (a b) (equal (car a) (car b)))))
+
+(defun zetta-tmuxinator--session (project)
+  "Return the id of the running tmux session of PROJECT, (NAME . FILE), or nil."
+  ;; tmux has no `.' or `:' in the names of sessions.
+  (let ((name (replace-regexp-in-string
+               "[.:]" "_" (or (zetta-tmuxinator--field (cdr project) "name") (car project)))))
+    (when-let* ((session (seq-find (lambda (s) (equal (tmuxel-session-name s) name))
+                                   (tmuxel-snapshot-sessions (tmuxel-snapshot)))))
+      (tmuxel-session-id session))))
+
+(defun zetta-tmuxinator--start (project)
+  "Start PROJECT, (NAME . FILE), without attaching, and open its session."
+  (let ((buffer (get-buffer-create "*tmuxinator*"))
+        ;; Inside tmux tmuxinator would switch that client over.
+        (process-environment (append '("TMUX" "TMUX_PANE") process-environment)))
+    (with-current-buffer buffer (erase-buffer))
+    (message "Starting %s..." (car project))
+    (make-process
+     :name "tmuxinator" :buffer buffer :noquery t :connection-type 'pipe
+     :command (list "tmuxinator" "start" (car project) "--no-attach"
+                    "--suppress-tmux-version-warning")
+     :sentinel
+     (lambda (process _event)
+       (unless (process-live-p process)
+         (if-let* (((eql (process-exit-status process) 0))
+                   (session (zetta-tmuxinator--session project)))
+             (progn (message "Starting %s...done" (car project))
+                    (tmuxel-open session))
+           (message "tmuxinator could not start %s" (car project))
+           (display-buffer buffer)))))))
+
+(defun zetta-tmuxinator (project)
+  "Open the tmux session of tmuxinator PROJECT, starting it if need be.
+PROJECT is (NAME . FILE).  In the prompt, projects that run already say
+so, and the preview is the project's file; nothing starts before RET."
+  (interactive
+   (progn
+     (require 'tmuxel)
+     (let* ((projects (or (zetta-tmuxinator--projects)
+                          (user-error "No tmuxinator projects in %s"
+                                      (or (zetta-tmuxinator--directories) "~/.config/tmuxinator"))))
+            (annotate (lambda (name)
+                        (when-let* ((project (assoc name projects)))
+                          (concat (propertize " " 'display '(space :align-to 24))
+                                  (propertize
+                                   (string-join
+                                    (delq nil (list (if (zetta-tmuxinator--session project)
+                                                        "running" "       ")
+                                                    (zetta-tmuxinator--field (cdr project) "root")))
+                                    "  ")
+                                   'face 'shadow)))))
+            (name (if (require 'consult nil t)
+                      (consult--read projects
+                                     :prompt "tmuxinator: " :require-match t :sort nil
+                                     :category 'zetta-tmuxinator
+                                     :history 'zetta-tmuxinator-history
+                                     :annotate annotate
+                                     :state (let ((preview (consult--file-preview)))
+                                              (lambda (action name)
+                                                (funcall preview action
+                                                         (cdr (assoc name projects))))))
+                    (completing-read "tmuxinator: " projects nil t nil
+                                     'zetta-tmuxinator-history))))
+       (list (assoc name projects)))))
+  (require 'tmuxel)
+  (if-let* ((session (zetta-tmuxinator--session project)))
+      (tmuxel-open session)
+    (unless (executable-find "tmuxinator") (user-error "tmuxinator is not installed"))
+    (zetta-tmuxinator--start project)))
+
+(defvar zetta-tmuxinator-history nil "Projects picked with `zetta-tmuxinator'.")
+
 (use-package tmuxel
   :ensure (:host github :repo "chiply/tmuxel")
   :commands (tmuxel-switch tmuxel-switch-session tmuxel-switch-pane tmuxel-act
@@ -331,6 +441,7 @@ few steps, the tree barely there."
      (files :face tmuxel-sidebar-link-files)))
   :config
   (tmuxel-mode 1)
+  (keymap-set tmuxel-command-map "i" #'zetta-tmuxinator)
   (add-hook 'tmuxel-icon-functions #'zetta-tmuxel-icon)
   (with-eval-after-load 'tmuxel-sidebar
     (if (fboundp 'zetta-when-graphic-frame)

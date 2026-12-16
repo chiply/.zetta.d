@@ -45,6 +45,7 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   # A moved or private repo makes git prompt for credentials; in batch CI
@@ -116,16 +117,36 @@ jobs:
             emacs-nox: true
 
     steps:
+      # A release pull request changes the version and the changelog of a
+      # tree that its feature pull request just tested: nothing to test.
+      # Asked of the files it changes, not of its name.  The job itself
+      # still runs, because branch protection waits for the matrix's check
+      # names, and a job skipped as a whole never reports those.
+      - name: Is this only a release?
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+          echo "$files"
+          if [ -n "$files" ] && ! grep -qvxE 'CHANGELOG\.md|version\.txt|\.release-please-manifest\.json' <<<"$files"; then
+            echo "Only release files: skipping the tests."
+            echo "release_only=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.scope.outputs.release_only != 'true'
 
       - name: Set up Emacs
-        if: '!matrix.emacs-nox'
+        if: ${{ !matrix.emacs-nox && steps.scope.outputs.release_only != 'true' }}
         uses: jcs090218/setup-emacs@master
         with:
           version: ${{ matrix.emacs-version }}
 
       - name: Set up emacs-nox (apt)
-        if: matrix.emacs-nox
+        if: matrix.emacs-nox && steps.scope.outputs.release_only != 'true'
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get update -y
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y emacs-nox
@@ -153,7 +174,7 @@ jobs:
         # new-elpaca (pin 7484867, sources/ layout) run.  The bootstrap
         # also self-verifies the elpaca clone against the pin, so the
         # epoch bump is belt-and-braces rather than load-bearing.
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.scope.outputs.release_only != 'true'
         id: cache-elpaca
         uses: actions/cache/restore@v4
         with:
@@ -163,6 +184,7 @@ jobs:
             elpaca-v3-${{ matrix.emacs-version }}-
 
       - name: Create stub files
+        if: steps.scope.outputs.release_only != 'true'
         # The nox row gets the headless profile, every other row the
         # template chosen at dispatch (the full-profile example by
         # default).  Both must exist before bin/zetta runs: ci-sync and
@@ -173,11 +195,12 @@ jobs:
           cp templates/${{ matrix.emacs-nox && 'zetta.headless.el' || format('zetta.{0}.el', inputs.template || 'example') }} ~/.zetta.el
 
       - name: Sync missing packages
-        if: steps.cache-elpaca.outputs.cache-hit != 'true'
+        if: steps.cache-elpaca.outputs.cache-hit != 'true' && steps.scope.outputs.release_only != 'true'
         shell: bash
         run: bin/zetta ci-sync
 
       - name: Run CI test
+        if: steps.scope.outputs.release_only != 'true'
         shell: bash
         run: bin/zetta ci-test
 

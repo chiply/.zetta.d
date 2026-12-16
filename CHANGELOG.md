@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.13](https://github.com/chiply/.zetta.d/compare/v0.2.12...v0.2.13) (2026-12-16)
+
+
+### Features
+
+* **embark:** targets for PATH:LINE and for the hidden address of terminal links ([5a04f8c](https://github.com/chiply/.zetta.d/commit/5a04f8c5f9470e9361517712d2de6164560ddd02))
+* **hyperbole:** follow labelled links in ghostel terminals ([5a04f8c](https://github.com/chiply/.zetta.d/commit/5a04f8c5f9470e9361517712d2de6164560ddd02))
+* terminal text in Org, quick shells and links from terminals ([#162](https://github.com/chiply/.zetta.d/issues/162)) ([5a04f8c](https://github.com/chiply/.zetta.d/commit/5a04f8c5f9470e9361517712d2de6164560ddd02))
+* **tmuxel:** a new shell at the end of tmux session 0, on , RET ([5a04f8c](https://github.com/chiply/.zetta.d/commit/5a04f8c5f9470e9361517712d2de6164560ddd02))
+* **tmuxel:** links between agents, and one weight for every agent ([5a04f8c](https://github.com/chiply/.zetta.d/commit/5a04f8c5f9470e9361517712d2de6164560ddd02))
+* **tmuxel:** open or start tmuxinator projects from Emacs ([5a04f8c](https://github.com/chiply/.zetta.d/commit/5a04f8c5f9470e9361517712d2de6164560ddd02))
+* **tmuxel:** sidebar figures in columns, one left edge and a finer gauge ([5a04f8c](https://github.com/chiply/.zetta.d/commit/5a04f8c5f9470e9361517712d2de6164560ddd02))
+* **tmuxel:** the text of a terminal in an editable Org buffer and back, on , O ([5a04f8c](https://github.com/chiply/.zetta.d/commit/5a04f8c5f9470e9361517712d2de6164560ddd02))
+
 ## [0.2.12](https://github.com/chiply/.zetta.d/compare/v0.2.11...v0.2.12) (2026-12-16)
 
 

@@ -262,6 +262,8 @@ few steps, the tree barely there."
     (set-face-attribute 'tmuxel-sidebar-fold nil :foreground brushup-fg-5 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-detail nil :foreground brushup-fg-5 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-model nil :foreground brushup-fg-3 :inherit nil)
+    ;; As quiet as the icons that are not part of a name.
+    (set-face-attribute 'tmuxel-sidebar-name-icon nil :inherit 'shadow)
     ;; Bold is an agent with a window of its own, whoever started it.
     ;; What runs inside one stays back.
     (set-face-attribute 'tmuxel-sidebar-subagent nil :foreground brushup-fg-4 :weight 'normal)
@@ -301,8 +303,18 @@ few steps, the tree barely there."
   (tmuxel-sidebar-initially-folded '(tmux))
   ;; At the default 42 the names and the third line were cut short.
   (tmuxel-sidebar-width 58)
-  (tmuxel-sidebar-gauge 5)
-  ;; "8 done" on one row; names fade after an idle hour and an idle day.
+  ;; Half cells make that 20 levels; a narrow sidebar gets fewer cells.
+  (tmuxel-sidebar-gauge 10)
+  ;; One left edge for an agent's three lines, its figures in columns, and
+  ;; nothing said twice: no robot on rows that are all agents, no session
+  ;; while there is one, no state in the tmux section as well.
+  (tmuxel-sidebar-columns t)
+  (tmuxel-sidebar-agent-icons nil)
+  (tmuxel-sidebar-short-location t)
+  (tmuxel-sidebar-count-idle t)
+  (tmuxel-sidebar-repeat-agent-state nil)
+  (tmuxel-sidebar-one-line-sessions t)
+  ;; "8 done" on one row.
   (tmuxel-sidebar-group-done 2)
   ;; Whatever is working spins: a pie filling up, nf-md-circle_slice_1 to
   ;; _8, as wide and high as the icons.  Four frames a second cost no

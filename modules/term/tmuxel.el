@@ -302,6 +302,11 @@ few steps, the tree barely there."
   (tmuxel-sidebar-gauge 5)
   ;; "8 done" on one row; names fade after an idle hour and an idle day.
   (tmuxel-sidebar-group-done 2)
+  ;; Whatever is working spins: a pie filling up, nf-md-circle_slice_1 to
+  ;; _8, as wide and high as the icons.  Four frames a second cost no
+  ;; measurable CPU; twelve cost some.
+  (tmuxel-sidebar-spinner (mapcar #'char-to-string (number-sequence #xF0A9E #xF0AA5)))
+  (tmuxel-sidebar-spinner-interval 0.25)
   (tmuxel-sidebar-fade '((3600 . tmuxel-sidebar-old) (86400 . tmuxel-sidebar-older)))
   :config
   (tmuxel-mode 1)

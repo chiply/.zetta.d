@@ -124,6 +124,90 @@ completing-read prompter."
   ;; `C-h .' — and matches `h' in the treesit-tap embark maps.
   (keymap-set embark-identifier-map "h" #'zetta-doc-at-point)
 
+  ;; PATH:LINE and PATH:LINE:COLUMN, as compilers, grep and coding agents
+  ;; write them.  Embark's own `file' target is the path alone, and opens
+  ;; the file at its top.  `file-line' comes after it in the cycle, being
+  ;; the longer of the two.
+  (defun zetta-embark-target-file-line ()
+    "Target the PATH:LINE[:COLUMN] at point, when PATH is a local file."
+    (let ((pos (point)) (end (line-end-position)) found)
+      (save-excursion
+        (beginning-of-line)
+        (while (and (not found)
+                    (re-search-forward
+                     "\\([^][(){}<>|,;:\"'`[:space:]]+\\):[0-9]+\\(?::[0-9]+\\)?" end t)
+                    (<= (match-beginning 0) pos))
+          (let ((file (match-string-no-properties 1)))
+            (when (and (<= pos (match-end 0))
+                       (not (file-remote-p default-directory))
+                       (file-regular-p (expand-file-name file)))
+              (setq found `(file-line
+                            ,(concat (abbreviate-file-name (expand-file-name file))
+                                     (buffer-substring-no-properties
+                                      (match-end 1) (match-end 0)))
+                            ,(match-beginning 0) . ,(match-end 0)))))))
+      found))
+
+  (defun zetta-find-file-line (file-line &optional other-window)
+    "Visit FILE-LINE, a PATH:LINE or PATH:LINE:COLUMN, at that place.
+With OTHER-WINDOW, in another window."
+    (interactive "sFile and line: ")
+    (unless (string-match "\\`\\(.+?\\):\\([0-9]+\\)\\(?::\\([0-9]+\\)\\)?\\'" file-line)
+      (user-error "Not a PATH:LINE: %s" file-line))
+    (let ((file (match-string 1 file-line))
+          (line (string-to-number (match-string 2 file-line)))
+          (column (and (match-string 3 file-line)
+                       (string-to-number (match-string 3 file-line)))))
+      (funcall (if other-window #'find-file-other-window #'find-file) file)
+      (widen)
+      (goto-char (point-min))
+      (forward-line (1- line))
+      (when column (move-to-column (max 0 (1- column))))))
+
+  (defun zetta-find-file-line-other-window (file-line)
+    "Visit FILE-LINE, a PATH:LINE or PATH:LINE:COLUMN, in another window."
+    (interactive "sFile and line: ")
+    (zetta-find-file-line file-line t))
+
+  (defvar-keymap zetta-embark-file-line-map
+    :doc "Actions on a PATH:LINE; the keys are `embark-file-map's."
+    :parent embark-general-map
+    "RET" #'zetta-find-file-line
+    "f" #'zetta-find-file-line
+    "o" #'zetta-find-file-line-other-window)
+  (add-to-list 'embark-keymap-alist '(file-line zetta-embark-file-line-map))
+  (add-to-list 'embark-target-finders #'zetta-embark-target-file-line)
+
+  ;; A terminal link can show a label and carry its address out of sight
+  ;; (OSC 8); ghostel keeps the address in `help-echo'.  tmux passes it on
+  ;; only to clients with the `hyperlinks' feature (~/.tmux.conf).
+  (autoload 'url-unhex-string "url-util")
+  (defun zetta-embark-target-terminal-link ()
+    "Target the hidden address of the terminal link at point.
+Not where the text at point is the address: other finders see that."
+    (when-let* (((derived-mode-p 'ghostel-mode))
+                (address (get-text-property (point) 'help-echo))
+                ((stringp address))
+                (beg (if (or (bobp) (not (equal address (get-text-property
+                                                         (1- (point)) 'help-echo))))
+                         (point)
+                       (previous-single-property-change (point) 'help-echo
+                                                        nil (point-min))))
+                (end (next-single-property-change (point) 'help-echo nil (point-max)))
+                ((not (equal address (buffer-substring-no-properties beg end)))))
+      (cond
+       ((string-match "\\`file://[^/]*\\(/[^#]*\\)\\(?:#L?\\([0-9]+\\)\\)?" address)
+        (let ((line (match-string 2 address))
+              (file (abbreviate-file-name
+                     (decode-coding-string
+                      (url-unhex-string (match-string 1 address)) 'utf-8))))
+          (if line
+              `(file-line ,(concat file ":" line) ,beg . ,end)
+            `(file ,file ,beg . ,end))))
+       ((string-match-p "\\`\\(?:https?\\|ftp\\|mailto\\):" address)
+        `(url ,address ,beg . ,end)))))
+  (add-to-list 'embark-target-finders #'zetta-embark-target-terminal-link)
+
   ;; Extend `embark-org--types' with element types that the upstream
   ;; embark-org explicitly leaves out.  Each becomes an `org-<type>'
   ;; target via `embark-org-target-element-context'.  Bind a keymap

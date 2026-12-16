@@ -895,10 +895,10 @@ Around advice for `ghostel--window-adjust-process-window-size'."
 ;; screen.  tmux brackets its own repaints (`terminal-features ... sync' in
 ;; ~/.tmux.conf, which ghostel honours) but passes on what programs print
 ;; as it comes.  So while pieces still arrive, hold the draw.
-(defvar zetta-ghostel-burst-gap 0.006
+(defvar zetta-ghostel-burst-gap 0.012
   "Seconds without output after which a burst of it counts as complete.")
 
-(defvar zetta-ghostel-burst-limit 0.08
+(defvar zetta-ghostel-burst-limit 0.12
   "Most seconds to hold a draw; output that never pauses is drawn this often.")
 
 (defvar-local zetta-ghostel--burst nil
@@ -908,6 +908,20 @@ PENDING is `ghostel--pending-output' as it was last looked at.")
 (defvar ghostel--redraw-timer)
 (defvar ghostel--pending-output)
 (defvar ghostel--force-next-redraw)
+(defvar ghostel--process)
+(defvar ghostel-immediate-redraw-threshold)
+
+(defun zetta-ghostel--drain (deadline)
+  "Read what the terminal's process has written so far, until DEADLINE.
+A timer due while Emacs was busy, painting say, runs before Emacs reads
+what came in the meantime, so that nothing new is pending does not mean
+that nothing came."
+  (when (process-live-p ghostel--process)
+    ;; The filter must only collect, not draw.
+    (let ((ghostel-immediate-redraw-threshold 0))
+      ;; The last argument: this process only, and no timers.
+      (while (and (< (float-time) deadline)
+                  (accept-process-output ghostel--process 0.002 nil 1))))))
 
 (defun zetta-ghostel--draw-whole-frames (fn buffer)
   "Call FN, `ghostel--delayed-redraw', on BUFFER once its output pauses.
@@ -916,21 +930,27 @@ such as the echo of a key."
   (if (not (buffer-live-p buffer))
       (funcall fn buffer)
     (with-current-buffer buffer
-      (let ((pending ghostel--pending-output)
-            (now (float-time)))
+      (let* ((pending ghostel--pending-output)
+             (now (float-time))
+             (start (or (car zetta-ghostel--burst) now))
+             (end (+ start zetta-ghostel-burst-limit)))
         (if (and pending
                  ;; Not from the timer but forced: a resize.
                  (or ghostel--redraw-timer (not ghostel--force-next-redraw))
                  (or (cdr pending) (>= (length (car pending)) 1000))
-                 ;; Each piece is a new cons, so `eq' says none came.
-                 (not (eq pending (cdr zetta-ghostel--burst)))
-                 (< (- now (or (car zetta-ghostel--burst) now))
-                    zetta-ghostel-burst-limit))
-            (setq zetta-ghostel--burst
-                  (cons (or (car zetta-ghostel--burst) now) pending)
-                  ghostel--redraw-timer
-                  (run-with-timer zetta-ghostel-burst-gap nil
-                                  #'ghostel--delayed-redraw buffer))
+                 (< now end)
+                 (progn
+                   (zetta-ghostel--drain end)
+                   ;; Each piece is a new cons, so `eq' says none came.
+                   (not (eq ghostel--pending-output
+                            (cdr zetta-ghostel--burst)))))
+            (progn
+              (when (timerp ghostel--redraw-timer)
+                (cancel-timer ghostel--redraw-timer))
+              (setq zetta-ghostel--burst (cons start ghostel--pending-output)
+                    ghostel--redraw-timer
+                    (run-with-timer zetta-ghostel-burst-gap nil
+                                    #'ghostel--delayed-redraw buffer)))
           (setq zetta-ghostel--burst nil)
           (funcall fn buffer))))))
 

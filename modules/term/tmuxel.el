@@ -8,7 +8,11 @@
 ;; Not pinned in elpaca-lock.el (`zetta-unpinned-packages'): it tracks
 ;; main.  M-x elpaca-update RET tmuxel pulls the latest.
 ;;
-;; Keys: , T is the prefix (`tmuxel-command-map'):
+;; Keys: , RET is a new shell, at the end of tmux session 0, in the
+;; directory you are in (`tmuxel-terminal').
+;; , O is the text of this terminal in an editable Org buffer, at the same
+;; place, and from there back to the terminal (`tmuxel-to-org').
+;; , T is the prefix (`tmuxel-command-map'):
 ;;   , T w  tree (like PREFIX w)    , T s  sessions    , T p  panes
 ;;   , T a  act on a target         , T r/R rename window/session
 ;;   , T c/C new window/session     , T < / >  move window left/right
@@ -17,6 +21,8 @@
 ;;   , T t  pick the pane to send to
 ;;   , T y  pane output as a searchable buffer (next-error works)
 ;;   , T P  yank a tmux paste buffer, T Y  copy region to tmux
+;;   , T i  tmuxinator project: open its session, starting it if need be
+;;          (tmux's own PREFIX P, with the project's file as preview)
 ;;   , T n  jump to the agent that wants you (blocked, then done)
 ;;   , T b  sidebar: agents, then every session/window/pane with a status
 ;;          (agent state, failed, serving :PORT, running, ok, idle).
@@ -262,12 +268,16 @@ few steps, the tree barely there."
     (set-face-attribute 'tmuxel-sidebar-fold nil :foreground brushup-fg-5 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-detail nil :foreground brushup-fg-5 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-model nil :foreground brushup-fg-3 :inherit nil)
-    (set-face-attribute 'tmuxel-sidebar-subagent nil :foreground brushup-fg-2)
-    (set-face-attribute 'tmuxel-sidebar-command nil :foreground brushup-fg-2)
-    ;; Down the ladder with the hours; only the last step loses its weight.
-    (set-face-attribute 'tmuxel-sidebar-old nil :foreground brushup-fg-3 :inherit nil)
-    (set-face-attribute 'tmuxel-sidebar-older nil
-                        :foreground brushup-fg-5 :inherit nil :weight 'normal)
+    ;; As quiet as the icons that are not part of a name.
+    (set-face-attribute 'tmuxel-sidebar-name-icon nil :inherit 'shadow)
+    ;; Bold is an agent with a window of its own, whoever started it.
+    ;; What runs inside one stays back.
+    (set-face-attribute 'tmuxel-sidebar-subagent nil :foreground brushup-fg-4 :weight 'normal)
+    (set-face-attribute 'tmuxel-sidebar-command nil :foreground brushup-fg-4 :weight 'normal)
+    ;; Prominence, not hue: waiting stands out, shared files whisper.
+    (set-face-attribute 'tmuxel-sidebar-link-waits nil :foreground brushup-fg-1 :inherit nil)
+    (set-face-attribute 'tmuxel-sidebar-link-message nil :foreground brushup-fg-4 :inherit nil)
+    (set-face-attribute 'tmuxel-sidebar-link-files nil :foreground brushup-fg-5 :inherit nil)
     ;; The bars are images, with the old theme's colours in them.
     (when-let* ((sidebar (get-buffer "*tmuxel-sidebar*")))
       (with-current-buffer sidebar (zetta-tmuxel--margin-draw)))))
@@ -276,10 +286,119 @@ few steps, the tree barely there."
   "The icon of tmuxel candidate CAND and a space, for completion UIs."
   (concat (or (tmuxel-candidate-icon cand) " ") " "))
 
+;;; tmuxinator projects
+
+(declare-function consult--read "consult")
+(declare-function consult--file-preview "consult")
+(declare-function tmuxel-snapshot "tmuxel-tmux")
+(declare-function tmuxel-snapshot-sessions "tmuxel-tmux")
+(declare-function tmuxel-session-name "tmuxel-tmux")
+(declare-function tmuxel-session-id "tmuxel-tmux")
+(declare-function tmuxel-open "tmuxel-terminal")
+
+(defun zetta-tmuxinator--directories ()
+  "Return the directories tmuxinator reads projects from, existing ones."
+  (seq-filter #'file-directory-p
+              (delq nil (list (getenv "TMUXINATOR_CONFIG")
+                              (expand-file-name "tmuxinator" (or (getenv "XDG_CONFIG_HOME")
+                                                                 "~/.config"))
+                              (expand-file-name "~/.tmuxinator")))))
+
+(defun zetta-tmuxinator--field (file key)
+  "Return the value of top-level KEY in project FILE, or nil."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (when (re-search-forward
+           (concat "^" (regexp-quote key) ":[ \t]*[\"']?\\([^\"'#\n]+\\)") nil t)
+      (string-trim (match-string 1)))))
+
+(defun zetta-tmuxinator--projects ()
+  "Return the tmuxinator projects, as (NAME . FILE).
+NAME is what `tmuxinator start' takes: the file's, below its directory."
+  (seq-uniq
+   (mapcan (lambda (dir)
+             (mapcar (lambda (file)
+                       (cons (file-name-sans-extension (file-relative-name file dir)) file))
+                     (directory-files-recursively dir "\\`[^.].*\\.ya?ml\\'")))
+           (zetta-tmuxinator--directories))
+   (lambda (a b) (equal (car a) (car b)))))
+
+(defun zetta-tmuxinator--session (project)
+  "Return the id of the running tmux session of PROJECT, (NAME . FILE), or nil."
+  ;; tmux has no `.' or `:' in the names of sessions.
+  (let ((name (replace-regexp-in-string
+               "[.:]" "_" (or (zetta-tmuxinator--field (cdr project) "name") (car project)))))
+    (when-let* ((session (seq-find (lambda (s) (equal (tmuxel-session-name s) name))
+                                   (tmuxel-snapshot-sessions (tmuxel-snapshot)))))
+      (tmuxel-session-id session))))
+
+(defun zetta-tmuxinator--start (project)
+  "Start PROJECT, (NAME . FILE), without attaching, and open its session."
+  (let ((buffer (get-buffer-create "*tmuxinator*"))
+        ;; Inside tmux tmuxinator would switch that client over.
+        (process-environment (append '("TMUX" "TMUX_PANE") process-environment)))
+    (with-current-buffer buffer (erase-buffer))
+    (message "Starting %s..." (car project))
+    (make-process
+     :name "tmuxinator" :buffer buffer :noquery t :connection-type 'pipe
+     :command (list "tmuxinator" "start" (car project) "--no-attach"
+                    "--suppress-tmux-version-warning")
+     :sentinel
+     (lambda (process _event)
+       (unless (process-live-p process)
+         (if-let* (((eql (process-exit-status process) 0))
+                   (session (zetta-tmuxinator--session project)))
+             (progn (message "Starting %s...done" (car project))
+                    (tmuxel-open session))
+           (message "tmuxinator could not start %s" (car project))
+           (display-buffer buffer)))))))
+
+(defun zetta-tmuxinator (project)
+  "Open the tmux session of tmuxinator PROJECT, starting it if need be.
+PROJECT is (NAME . FILE).  In the prompt, projects that run already say
+so, and the preview is the project's file; nothing starts before RET."
+  (interactive
+   (progn
+     (require 'tmuxel)
+     (let* ((projects (or (zetta-tmuxinator--projects)
+                          (user-error "No tmuxinator projects in %s"
+                                      (or (zetta-tmuxinator--directories) "~/.config/tmuxinator"))))
+            (annotate (lambda (name)
+                        (when-let* ((project (assoc name projects)))
+                          (concat (propertize " " 'display '(space :align-to 24))
+                                  (propertize
+                                   (string-join
+                                    (delq nil (list (if (zetta-tmuxinator--session project)
+                                                        "running" "       ")
+                                                    (zetta-tmuxinator--field (cdr project) "root")))
+                                    "  ")
+                                   'face 'shadow)))))
+            (name (if (require 'consult nil t)
+                      (consult--read projects
+                                     :prompt "tmuxinator: " :require-match t :sort nil
+                                     :category 'zetta-tmuxinator
+                                     :history 'zetta-tmuxinator-history
+                                     :annotate annotate
+                                     :state (let ((preview (consult--file-preview)))
+                                              (lambda (action name)
+                                                (funcall preview action
+                                                         (cdr (assoc name projects))))))
+                    (completing-read "tmuxinator: " projects nil t nil
+                                     'zetta-tmuxinator-history))))
+       (list (assoc name projects)))))
+  (require 'tmuxel)
+  (if-let* ((session (zetta-tmuxinator--session project)))
+      (tmuxel-open session)
+    (unless (executable-find "tmuxinator") (user-error "tmuxinator is not installed"))
+    (zetta-tmuxinator--start project)))
+
+(defvar zetta-tmuxinator-history nil "Projects picked with `zetta-tmuxinator'.")
+
 (use-package tmuxel
   :ensure (:host github :repo "chiply/tmuxel")
   :commands (tmuxel-switch tmuxel-switch-session tmuxel-switch-pane tmuxel-act
-             tmuxel-list tmuxel-project tmuxel-send-dwim tmuxel-yank)
+             tmuxel-list tmuxel-project tmuxel-send-dwim tmuxel-yank tmuxel-terminal
+             tmuxel-to-org)
   :general
   ;; Bound to the symbol, not general's (:keymap ... :package ...) form:
   ;; tmuxel's autoloads declare `tmuxel-command-map' a keymap autoload, so
@@ -287,7 +406,9 @@ few steps, the tree barely there."
   ;; form rebinds `this-command-keys' (", T") inside launch-map, where ","
   ;; is ace-window, and fails with "starts with non-prefix key ,".
   (:keymaps 'launch-map
-   "T" '(tmuxel-command-map :which-key "tmux"))
+   "T" '(tmuxel-command-map :which-key "tmux")
+   "RET" '(tmuxel-terminal :which-key "new terminal")
+   "O" '(tmuxel-to-org :which-key "terminal text <-> org"))
   :init
   ;; At init, not :config: C-x b should list tmux windows before any
   ;; tmuxel command has loaded the package.
@@ -295,21 +416,41 @@ few steps, the tree barely there."
     (require 'tmuxel-consult)
     (add-to-list 'consult-buffer-sources 'tmuxel-consult-source 'append))
   :custom
+  ;; Where , RET opens a shell.
+  (tmuxel-terminal-session "0")
   ;; The tmux tree is a low-level map of what runs; open it when wanted.
   (tmuxel-sidebar-initially-folded '(tmux))
   ;; At the default 42 the names and the third line were cut short.
   (tmuxel-sidebar-width 58)
-  (tmuxel-sidebar-gauge 5)
-  ;; "8 done" on one row; names fade after an idle hour and an idle day.
+  ;; Half cells make that 20 levels; a narrow sidebar gets fewer cells.
+  (tmuxel-sidebar-gauge 10)
+  ;; One left edge for an agent's three lines, its figures in columns, and
+  ;; nothing said twice: no robot on rows that are all agents, no session
+  ;; while there is one, no state in the tmux section as well.
+  (tmuxel-sidebar-columns t)
+  (tmuxel-sidebar-agent-icons nil)
+  (tmuxel-sidebar-short-location t)
+  (tmuxel-sidebar-count-idle t)
+  (tmuxel-sidebar-repeat-agent-state nil)
+  (tmuxel-sidebar-one-line-sessions t)
+  ;; "8 done" on one row.
   (tmuxel-sidebar-group-done 2)
   ;; Whatever is working spins: a pie filling up, nf-md-circle_slice_1 to
   ;; _8, as wide and high as the icons.  Four frames a second cost no
   ;; measurable CPU; twelve cost some.
   (tmuxel-sidebar-spinner (mapcar #'char-to-string (number-sequence #xF0A9E #xF0AA5)))
   (tmuxel-sidebar-spinner-interval 0.25)
-  (tmuxel-sidebar-fade '((3600 . tmuxel-sidebar-old) (86400 . tmuxel-sidebar-older)))
+  ;; Who waits for whom, who wrote to whom, and who edits the same files
+  ;; (modules/tools/agent-diff.el), as rails beside the agents.
+  (tmuxel-sidebar-links 4)
+  ;; The arrow is in the sidebar's font, if not in the frame's.
+  (tmuxel-sidebar-link-kinds
+   '((waits :face tmuxel-sidebar-link-waits :heavy t :arrow "◂")
+     (message :face tmuxel-sidebar-link-message :arrow "◂" :relatives nil)
+     (files :face tmuxel-sidebar-link-files)))
   :config
   (tmuxel-mode 1)
+  (keymap-set tmuxel-command-map "i" #'zetta-tmuxinator)
   (add-hook 'tmuxel-icon-functions #'zetta-tmuxel-icon)
   (with-eval-after-load 'tmuxel-sidebar
     (if (fboundp 'zetta-when-graphic-frame)

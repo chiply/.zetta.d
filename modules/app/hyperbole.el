@@ -592,6 +592,40 @@ Around advice for `hywiki-make-referent-hasht'."
   ;; does not load it at startup, before Hyperbole is on the `load-path'.
   (load (expand-file-name "modules/app/emacsconf/hywiki-aka" user-emacs-directory)))
 
+;; A terminal link can show a label and carry its address out of sight
+;; (OSC 8); ghostel keeps the address in `help-echo'.  Where the text is
+;; the address itself Hyperbole's own types know it, unless it wraps.
+(declare-function url-unhex-string "url-util")
+(with-eval-after-load 'hyperbole
+  (eval
+   '(defib zetta-terminal-link ()
+      "Follow the labelled link at point in a ghostel terminal."
+      (when-let* (((derived-mode-p 'ghostel-mode))
+                  (address (get-text-property (point) 'help-echo))
+                  ((stringp address))
+                  (start (if (or (bobp) (not (equal address (get-text-property
+                                                             (1- (point)) 'help-echo))))
+                             (point)
+                           (previous-single-property-change (point) 'help-echo
+                                                            nil (point-min))))
+                  (end (next-single-property-change (point) 'help-echo nil (point-max)))
+                  (label (buffer-substring-no-properties start end))
+                  ((not (equal address label))))
+        (cond
+         ((string-match "\\`file://[^/]*\\(/[^#]*\\)\\(?:#L?\\([0-9]+\\)\\)?" address)
+          (let ((line (match-string 2 address))
+                (file (match-string 1 address)))
+            (require 'url-util)
+            (setq file (decode-coding-string (url-unhex-string file) 'utf-8))
+            (ibut:label-set label start end)
+            (if line
+                (hact 'link-to-file-line file (string-to-number line))
+              (hact 'link-to-file file))))
+         ((string-match-p "\\`https?:" address)
+          (ibut:label-set label start end)
+          (hact 'www-url address)))))
+   t))
+
 (defvar-local zetta-hyrolo--styled nil
   "Non-nil once `zetta-hyrolo-style' has run in this buffer.
 Not permanent: a major-mode switch clears it, which is how

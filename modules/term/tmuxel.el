@@ -10,6 +10,8 @@
 ;;
 ;; Keys: , RET is a new shell, at the end of tmux session 0, in the
 ;; directory you are in (`tmuxel-terminal').
+;; , O is the text of this terminal in an editable Org buffer, at the same
+;; place, and from there back to the terminal (`tmuxel-to-org').
 ;; , T is the prefix (`tmuxel-command-map'):
 ;;   , T w  tree (like PREFIX w)    , T s  sessions    , T p  panes
 ;;   , T a  act on a target         , T r/R rename window/session
@@ -395,7 +397,8 @@ so, and the preview is the project's file; nothing starts before RET."
 (use-package tmuxel
   :ensure (:host github :repo "chiply/tmuxel")
   :commands (tmuxel-switch tmuxel-switch-session tmuxel-switch-pane tmuxel-act
-             tmuxel-list tmuxel-project tmuxel-send-dwim tmuxel-yank tmuxel-terminal)
+             tmuxel-list tmuxel-project tmuxel-send-dwim tmuxel-yank tmuxel-terminal
+             tmuxel-to-org)
   :general
   ;; Bound to the symbol, not general's (:keymap ... :package ...) form:
   ;; tmuxel's autoloads declare `tmuxel-command-map' a keymap autoload, so
@@ -404,7 +407,8 @@ so, and the preview is the project's file; nothing starts before RET."
   ;; is ace-window, and fails with "starts with non-prefix key ,".
   (:keymaps 'launch-map
    "T" '(tmuxel-command-map :which-key "tmux")
-   "RET" '(tmuxel-terminal :which-key "new terminal"))
+   "RET" '(tmuxel-terminal :which-key "new terminal")
+   "O" '(tmuxel-to-org :which-key "terminal text <-> org"))
   :init
   ;; At init, not :config: C-x b should list tmux windows before any
   ;; tmuxel command has loaded the package.

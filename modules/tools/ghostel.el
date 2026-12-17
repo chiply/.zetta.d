@@ -1376,6 +1376,9 @@ selected does not run."
    ;; terminal, which mattered less when normal state barely worked here.
    ;; To send a literal C-x to the program, use C-c C-q (ghostel-send-next-key).
    "C-," 'zetta-ghostel-send-event-with-text
+   ;; tmux's key picker, its command palette (no prefix): unbound in Emacs,
+   ;; and it has no legacy control code either, so it goes out as CSI-u.
+   "C-S-p" 'zetta-ghostel-send-event-with-text
    "<escape>" 'ghostel--send-event
    "C-u" 'universal-argument
    )
@@ -1385,6 +1388,7 @@ selected does not run."
    :keymaps '(ghostel-mode-map)
    "C-b" 'ghostel--send-event
    "C-," 'zetta-ghostel-send-event-with-text
+   "C-S-p" 'zetta-ghostel-send-event-with-text
    "C-k" 'zetta-ghostel-send-up
    "C-j" 'zetta-ghostel-send-down
    )

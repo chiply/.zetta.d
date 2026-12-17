@@ -463,6 +463,13 @@ so, and the preview is the project's file; nothing starts before RET."
   ;; survives closing it.
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-margin-setup)
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-line-number-font)
+  ;; No line highlight: hl-line underlines (modules/ui/hl-line.el), which
+  ;; on a row of three lines drew three rules; they also stayed when you
+  ;; went to a terminal, which has no highlight of its own to replace them.
+  ;; The cursor says which row.
+  (add-hook 'tmuxel-sidebar-mode-hook (defun zetta-tmuxel--no-hl-line ()
+                                        "Turn `global-hl-line-mode' off here."
+                                        (setq-local global-hl-line-mode nil)))
   (add-hook 'tmuxel-sidebar-mode-hook (defun zetta-tmuxel--sidebar-scale ()
                                         "Start the sidebar two text sizes down."
                                         (text-scale-set -2)))

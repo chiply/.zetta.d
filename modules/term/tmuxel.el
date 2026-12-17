@@ -24,6 +24,8 @@
 ;;   , T i  tmuxinator project: open its session, starting it if need be
 ;;          (tmux's own PREFIX P, with the project's file as preview)
 ;;   , T n  jump to the agent that wants you (blocked, then done)
+;;   , T N  one-line note on this agent, such as whom you wait for (i in
+;;          the sidebar; empty takes it away)
 ;;   , T b  sidebar: agents, then every session/window/pane with a status
 ;;          (agent state, failed, serving :PORT, running, ok, idle).
 ;;          RET opens, C-RET opens with the diff beside it, TAB folds, S-TAB / 1 2 3 fold levels, ^ parent row,
@@ -73,6 +75,7 @@
     (agent nerd-icons-mdicon "nf-md-help_circle_outline")
     (activity nerd-icons-mdicon "nf-md-circle_medium")
     (idle nerd-icons-mdicon "nf-md-checkbox_blank_circle_outline")
+    (note nerd-icons-mdicon "nf-md-note_text_outline")
     (fold-open nerd-icons-codicon "nf-cod-chevron_down")
     (fold-closed nerd-icons-codicon "nf-cod-chevron_right")
     ;; Before their numbers in the tmux heading.
@@ -214,7 +217,7 @@ Where svg-margin cannot draw, in a terminal, tmuxel's own bars stay."
 ;;
 ;;   Xenon    slab serif   what holds others: headings, sessions
 ;;   Argon    humanist     agents
-;;   Radon    handwriting  what an agent handed on: subagents
+;;   Radon    handwriting  what an agent handed on: subagents; your notes
 ;;   Krypton  mechanical   facts a machine counted: ages, costs, commands
 ;;   Neon     plain        the rest
 
@@ -224,6 +227,7 @@ Where svg-margin cannot draw, in a terminal, tmuxel's own bars stay."
     (tmuxel-sidebar-session "Monaspace Xenon NF" :weight bold)
     (tmuxel-sidebar-agent "Monaspace Argon NF" :weight bold)
     (tmuxel-sidebar-subagent "Monaspace Radon NF")
+    (tmuxel-sidebar-note "Monaspace Radon NF")
     (tmuxel-sidebar-number "Monaspace Krypton NF")
     (tmuxel-sidebar-command "Monaspace Krypton NF"))
   "Fonts of the tmuxel sidebar: (FACE FAMILY ATTRIBUTE VALUE ...).")
@@ -246,11 +250,14 @@ icons came out small and off the grid."
         (setq zetta-tmuxel--fontset name))))
 
 (defun zetta-tmuxel-line-number-font ()
-  "Set this sidebar's line numbers in Monaspace too, as machine's figures."
+  "Set this sidebar's line numbers and states in Monaspace too."
   (when (and (display-graphic-p) (find-font (font-spec :family "Monaspace Krypton NF")))
     (dolist (face '(line-number line-number-current-line
                     line-number-major-tick line-number-minor-tick))
-      (face-remap-add-relative face :family "Monaspace Krypton NF"))))
+      (face-remap-add-relative face :family "Monaspace Krypton NF"))
+    ;; The agent states inherit the theme's `warning' and so on, and those
+    ;; inherit `bold', which fontaine gives the frame's family.
+    (face-remap-add-relative 'bold :family "Monaspace Neon NF")))
 
 (defun zetta-tmuxel-style ()
   "Give the tmuxel sidebar its fonts, and its colours from the theme.
@@ -274,6 +281,8 @@ few steps, the tree barely there."
     ;; What runs inside one stays back.
     (set-face-attribute 'tmuxel-sidebar-subagent nil :foreground brushup-fg-4 :weight 'normal)
     (set-face-attribute 'tmuxel-sidebar-command nil :foreground brushup-fg-4 :weight 'normal)
+    ;; What you wrote yourself, in ink.
+    (set-face-attribute 'tmuxel-sidebar-note nil :foreground brushup-fg-1 :inherit nil)
     ;; Prominence, not hue: waiting stands out, shared files whisper.
     (set-face-attribute 'tmuxel-sidebar-link-waits nil :foreground brushup-fg-1 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-link-message nil :foreground brushup-fg-4 :inherit nil)
@@ -530,6 +539,7 @@ so, and the preview is the project's file; nothing starts before RET."
       ">" #'tmuxel-sidebar-move-down
       "b" #'tmuxel-sidebar-break
       "z" #'tmuxel-sidebar-zoom
+      "i" #'tmuxel-sidebar-note
       "x" #'tmuxel-sidebar-send
       "v" #'tmuxel-sidebar-capture
       "R" #'tmuxel-sidebar-respawn

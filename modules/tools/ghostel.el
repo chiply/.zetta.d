@@ -58,6 +58,23 @@ text hint would defeat that and send a bare unprefixed character."
                   mods ",")
        (string base)))))
 
+;; The encoder is no help where a key has a legacy form as well: it sends
+;; C-S-p as plain C-p (0x10), since tmux never asks this terminal for
+;; extended keys (its features lack extkeys).  tmux reads a CSI-u key from
+;; any terminal, though, so such keys go out as CSI-u by hand.
+(defun zetta-ghostel-send-csi-u ()
+  "Send the current key event as a CSI-u sequence: ESC [ CODE ; MODS u.
+For keys the terminal would otherwise send in their legacy form, losing a
+modifier -- C-S-p arrives as C-p.  tmux decodes CSI-u from any terminal."
+  (interactive)
+  (let ((base (event-basic-type last-command-event))
+        (mods (event-modifiers last-command-event)))
+    (when (characterp base)
+      (ghostel--send-key
+       (format "\e[%d;%du" base
+               (+ 1 (if (memq 'shift mods) 1 0) (if (memq 'meta mods) 2 0)
+                  (if (memq 'control mods) 4 0)))))))
+
 ;;; ANSI palette
 ;;
 ;; Ghostel is not Ghostty.  It embeds libghostty-vt -- the terminal
@@ -1376,9 +1393,9 @@ selected does not run."
    ;; terminal, which mattered less when normal state barely worked here.
    ;; To send a literal C-x to the program, use C-c C-q (ghostel-send-next-key).
    "C-," 'zetta-ghostel-send-event-with-text
-   ;; tmux's key picker, its command palette (no prefix): unbound in Emacs,
-   ;; and it has no legacy control code either, so it goes out as CSI-u.
-   "C-S-p" 'zetta-ghostel-send-event-with-text
+   ;; tmux's key picker, its command palette (no prefix): unbound in Emacs.
+   ;; The encoder would send it as plain C-p, so it goes out as CSI-u.
+   "C-S-p" 'zetta-ghostel-send-csi-u
    "<escape>" 'ghostel--send-event
    "C-u" 'universal-argument
    )
@@ -1388,7 +1405,7 @@ selected does not run."
    :keymaps '(ghostel-mode-map)
    "C-b" 'ghostel--send-event
    "C-," 'zetta-ghostel-send-event-with-text
-   "C-S-p" 'zetta-ghostel-send-event-with-text
+   "C-S-p" 'zetta-ghostel-send-csi-u
    "C-k" 'zetta-ghostel-send-up
    "C-j" 'zetta-ghostel-send-down
    )

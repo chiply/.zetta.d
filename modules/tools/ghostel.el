@@ -58,6 +58,23 @@ text hint would defeat that and send a bare unprefixed character."
                   mods ",")
        (string base)))))
 
+;; The encoder is no help where a key has a legacy form as well: it sends
+;; C-S-p as plain C-p (0x10), since tmux never asks this terminal for
+;; extended keys (its features lack extkeys).  tmux reads a CSI-u key from
+;; any terminal, though, so such keys go out as CSI-u by hand.
+(defun zetta-ghostel-send-csi-u ()
+  "Send the current key event as a CSI-u sequence: ESC [ CODE ; MODS u.
+For keys the terminal would otherwise send in their legacy form, losing a
+modifier -- C-S-p arrives as C-p.  tmux decodes CSI-u from any terminal."
+  (interactive)
+  (let ((base (event-basic-type last-command-event))
+        (mods (event-modifiers last-command-event)))
+    (when (characterp base)
+      (ghostel--send-key
+       (format "\e[%d;%du" base
+               (+ 1 (if (memq 'shift mods) 1 0) (if (memq 'meta mods) 2 0)
+                  (if (memq 'control mods) 4 0)))))))
+
 ;;; ANSI palette
 ;;
 ;; Ghostel is not Ghostty.  It embeds libghostty-vt -- the terminal
@@ -973,14 +990,14 @@ such as the echo of a key."
 ;; they join up with their neighbours, and padding them would break a
 ;; line into dashes and scaling them would open gaps between rows.
 ;;
-;; The powerline separators proper (U+E0B0-E0B7: arrows, round caps and
-;; their thin forms) are drawn instead, as SVGs the exact size of a cell.
+;; The powerline separators proper (U+E0B0-E0BF: arrows, round caps,
+;; slants and their thin forms) are drawn instead, as SVGs the exact size of a cell.
 ;; No font can do it: a Terminus cell is a tall narrow box, a pixel font
 ;; draws the curves as stair steps, and a vector font's cap is neither
 ;; that wide nor that tall -- it pushes the row right (the tmux status
 ;; bar's right side ran off the window) and leaves square corners of
 ;; background showing round the curve.
-(defconst zetta-ghostel--fit-skip "\u2500-\u259F\uE0A0-\uE0AF\uE0B8-\uE0D7"
+(defconst zetta-ghostel--fit-skip "\u2500-\u259F\uE0A0-\uE0AF\uE0C0-\uE0D7"
   "Characters the glyph fitting never touches, for `skip-chars-forward'.")
 
 (defun zetta-ghostel--cap-svg (char w h fg bg)
@@ -995,7 +1012,15 @@ such as the echo of a key."
             (#xe0b1 (format "<path d='M0 0L%d %s L0 %d' %s/>" w m h "fill='none' stroke='%s'"))
             (#xe0b3 (format "<path d='M%d 0L0 %s L%d %d' %s/>" w m w h "fill='none' stroke='%s'"))
             (#xe0b5 (format "<path d='M0 0A%d %s 0 0 1 0 %d' %s/>" w m h "fill='none' stroke='%s'"))
-            (#xe0b7 (format "<path d='M%d 0A%d %s 0 0 0 %d %d' %s/>" w w m w h "fill='none' stroke='%s'")))))
+            (#xe0b7 (format "<path d='M%d 0A%d %s 0 0 0 %d %d' %s/>" w w m w h "fill='none' stroke='%s'"))
+            (#xe0b8 (format "<path d='M0 0L%d %dL0 %dZ' fill='%s'/>" w h h fg))
+            (#xe0ba (format "<path d='M%d 0L%d %dL0 %dZ' fill='%s'/>" w w h h fg))
+            (#xe0bc (format "<path d='M0 0L%d 0L0 %dZ' fill='%s'/>" w h fg))
+            (#xe0be (format "<path d='M0 0L%d 0L%d %dZ' fill='%s'/>" w w h fg))
+            ((or #xe0b9 #xe0bf)
+             (format "<path d='M0 0L%d %d' %s/>" w h "fill='none' stroke-width='2' stroke='%s'"))
+            ((or #xe0bb #xe0bd)
+             (format "<path d='M%d 0L0 %d' %s/>" w h "fill='none' stroke-width='2' stroke='%s'")))))
     (format "<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d' viewBox='0 0 %d %d'>%s%s</svg>"
             w h w h
             (if bg (format "<rect width='%d' height='%d' fill='%s'/>" w h bg) "")
@@ -1075,7 +1100,7 @@ such as the echo of a key."
               (when (and (> cols 0)
                          (or (null display) (get-text-property start 'zetta-ghostel-fit)))
                 (if-let* ((spec (if (and (= stop (1+ start))
-                                         (<= #xe0b0 (char-after start) #xe0b7))
+                                         (<= #xe0b0 (char-after start) #xe0bf))
                                     (zetta-ghostel--cap-spec-cached start cell height)
                                   (zetta-ghostel--fit-spec win start stop cols cell))))
                     ;; A fresh list each time: `min-width' spans text
@@ -1368,6 +1393,9 @@ selected does not run."
    ;; terminal, which mattered less when normal state barely worked here.
    ;; To send a literal C-x to the program, use C-c C-q (ghostel-send-next-key).
    "C-," 'zetta-ghostel-send-event-with-text
+   ;; tmux's key picker, its command palette (no prefix): unbound in Emacs.
+   ;; The encoder would send it as plain C-p, so it goes out as CSI-u.
+   "C-S-p" 'zetta-ghostel-send-csi-u
    "<escape>" 'ghostel--send-event
    "C-u" 'universal-argument
    )
@@ -1377,6 +1405,7 @@ selected does not run."
    :keymaps '(ghostel-mode-map)
    "C-b" 'ghostel--send-event
    "C-," 'zetta-ghostel-send-event-with-text
+   "C-S-p" 'zetta-ghostel-send-csi-u
    "C-k" 'zetta-ghostel-send-up
    "C-j" 'zetta-ghostel-send-down
    )

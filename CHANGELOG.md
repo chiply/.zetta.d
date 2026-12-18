@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.14](https://github.com/chiply/.zetta.d/compare/v0.2.13...v0.2.14) (2026-12-18)
+
+
+### Features
+
+* ghostel and tmuxel for tmux's key picker and agent notes ([#165](https://github.com/chiply/.zetta.d/issues/165)) ([99634d2](https://github.com/chiply/.zetta.d/commit/99634d2c6f234981b7e7d8e28b6c6fe795fce113))
+* **ghostel:** draw the powerline slants to the cell ([99634d2](https://github.com/chiply/.zetta.d/commit/99634d2c6f234981b7e7d8e28b6c6fe795fce113))
+* **ghostel:** send C-S-p to the terminal as CSI-u, for tmux's key picker ([99634d2](https://github.com/chiply/.zetta.d/commit/99634d2c6f234981b7e7d8e28b6c6fe795fce113))
+* **tmuxel:** notes on agents, and the sidebar all in Monaspace ([99634d2](https://github.com/chiply/.zetta.d/commit/99634d2c6f234981b7e7d8e28b6c6fe795fce113))
+
+
+### Bug Fixes
+
+* **tmuxel:** no line highlight in the sidebar ([99634d2](https://github.com/chiply/.zetta.d/commit/99634d2c6f234981b7e7d8e28b6c6fe795fce113))
+
 ## [0.2.13](https://github.com/chiply/.zetta.d/compare/v0.2.12...v0.2.13) (2026-12-16)
 
 

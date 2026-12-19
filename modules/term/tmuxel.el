@@ -12,6 +12,12 @@
 ;; directory you are in (`tmuxel-terminal').
 ;; , O is the text of this terminal in an editable Org buffer, at the same
 ;; place, and from there back to the terminal (`tmuxel-to-org').
+;; An agent's follows the agent as it writes, and C-c C-c below its last
+;; line sends what you write there.  , T v shows it at a level of detail
+;; (everything, no-tools, conversation), , T S keeps it in a file under
+;; `tmuxel-org-keep-directory' (the kb's notes/agents/ where there is a
+;; kb, else ~/org/agents/) that Org Remark can mark up, and , T e exports
+;; it at a level with the highlights.
 ;; , T is the prefix (`tmuxel-command-map'):
 ;;   , T w  tree (like PREFIX w)    , T s  sessions    , T p  panes
 ;;   , T a  act on a target         , T r/R rename window/session
@@ -425,6 +431,11 @@ so, and the preview is the project's file; nothing starts before RET."
     (require 'tmuxel-consult)
     (add-to-list 'consult-buffer-sources 'tmuxel-consult-source 'append))
   :custom
+  ;; Kept agent chats go to the kb, but only on a machine that has one:
+  ;; a work machine keeps them out of it.
+  (tmuxel-org-keep-directory (if (file-directory-p zetta-kb-dir)
+                                 (zetta-kb-file "notes/agents/")
+                               "~/org/agents/"))
   ;; Where , RET opens a shell.
   (tmuxel-terminal-session "0")
   ;; The tmux tree is a low-level map of what runs; open it when wanted.

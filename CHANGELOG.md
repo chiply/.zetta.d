@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.15](https://github.com/chiply/.zetta.d/compare/v0.2.14...v0.2.15) (2026-12-21)
+
+
+### Features
+
+* agent review counts, turn summaries, notes and a sidebar masthead ([#167](https://github.com/chiply/.zetta.d/issues/167)) ([fa73666](https://github.com/chiply/.zetta.d/commit/fa73666f2fc2c9b323090c0018a7387d406a18d3))
+* **agent-diff:** each changed file's heading shows its errors and warnings, from lsp-mode, flycheck or flymake ([fa73666](https://github.com/chiply/.zetta.d/commit/fa73666f2fc2c9b323090c0018a7387d406a18d3))
+* reviewed hunks are kept across sessions, the tab bar counts agent lines nobody reviewed, and Magit asks before committing unreviewed agent hunks; Haiku summarizes each agent turn in the tmuxel sidebar and Org buffer; , T d tidies a dictated prompt; highlights in kept chats become notes; zetta doctor checks the agent setup ([fa73666](https://github.com/chiply/.zetta.d/commit/fa73666f2fc2c9b323090c0018a7387d406a18d3))
+* **tmuxel:** a robot masthead replaces the sidebar's breadcrumbs, its face showing the state of the agent most in need of you ([fa73666](https://github.com/chiply/.zetta.d/commit/fa73666f2fc2c9b323090c0018a7387d406a18d3))
+* **tmuxel:** kept agent chats go in the kb where there is one, else in ~/org/agents/, so the work machine keeps them locally ([fa73666](https://github.com/chiply/.zetta.d/commit/fa73666f2fc2c9b323090c0018a7387d406a18d3))
+
 ## [0.2.14](https://github.com/chiply/.zetta.d/compare/v0.2.13...v0.2.14) (2026-12-18)
 
 

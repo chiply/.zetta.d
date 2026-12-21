@@ -304,6 +304,95 @@ few steps, the tree barely there."
   "The icon of tmuxel candidate CAND and a space, for completion UIs."
   (concat (or (tmuxel-candidate-icon cand) " ") " "))
 
+;;; The sidebar's masthead: a robot with your agents' mood on its face
+
+;; The usual header line is breadcrumbs, a project and a path: things a
+;; sidebar of every tmux session does not have.  In their place, one icon,
+;; centred and two rows high like the tab bar's masthead, drawn by the same
+;; engine at the same size as the header lines beside it, so the windows'
+;; first lines stay level.  The robot's face is the state of the agent
+;; most in need of you, and its ink a step on the prominence ladder.
+
+(defvar zetta-tmuxel-masthead-moods
+  '(("blocked" "nf-md-robot_confused" brushup-fg-1 "waiting for you")
+    ("done" "nf-md-robot_happy" brushup-fg-2 "finished, not yet looked at")
+    ("working" "nf-md-robot" brushup-fg-3 "working")
+    ("idle" "nf-md-robot_outline" brushup-fg-5 "idle"))
+  "The masthead's faces, most pressing first: (STATE ICON INK WORDS).
+The first STATE any agent is in picks the ICON (a Material Design
+nerd-icons name) and INK (a brushup variable); WORDS describe it in the
+tooltip.")
+
+(defun zetta-tmuxel--masthead-mood ()
+  "Return the entry of `zetta-tmuxel-masthead-moods' for the agents now.
+With no agents, the last."
+  (let ((states (and (fboundp 'tmuxel-sidebar-agent-states)
+                     (tmuxel-sidebar-agent-states))))
+    (or (seq-find (lambda (m) (assoc (car m) states)) zetta-tmuxel-masthead-moods)
+        (car (last zetta-tmuxel-masthead-moods)))))
+
+(defun zetta-tmuxel--masthead-icon ()
+  "The glyph of the masthead's robot."
+  (and (featurep 'nerd-icons)
+       (ignore-errors
+         (substring-no-properties (nerd-icons-mdicon (nth 1 (zetta-tmuxel--masthead-mood)))))))
+
+(defun zetta-tmuxel--masthead-help ()
+  "The masthead's tooltip: how many agents are in each state."
+  (let ((states (and (fboundp 'tmuxel-sidebar-agent-states)
+                     (tmuxel-sidebar-agent-states))))
+    (if (null states)
+        "No agents"
+      (mapconcat (pcase-lambda (`(,state ,_ ,_ ,words))
+                   (when-let* ((n (alist-get state states nil nil #'equal)))
+                     (format "%d %s" n words)))
+                 zetta-tmuxel-masthead-moods "\n"))))
+
+(defvar zetta-header-line-svg-font-size)
+(defvar zetta-header-line-svg-line-pad)
+(defvar zetta-header-line-svg-background)
+(defvar zetta-header-line-svg-pad-y)
+(defvar zetta-header-line-svg-margin-y)
+(defvar zetta-tab-bar-svg-icon-scale)
+(declare-function svg-line--window-width "svg-line")
+(declare-function svg-line--text-scale "svg-line")
+(declare-function svg-line--render-zetta-tmuxel-masthead "svg-line")
+
+(with-eval-after-load 'header-line-svg
+  (svg-line-define 'zetta-tmuxel-masthead
+    :target 'header-line
+    :layout 'lines
+    :width 'window
+    ;; Two empty rows: the height of the breadcrumbs, and nothing in it
+    ;; but the icon.
+    :content (lambda () (list (cons nil nil) (cons nil nil)))
+    :font (lambda () (zetta-svg-line-font-for :header-line))
+    :font-size (lambda () zetta-header-line-svg-font-size)
+    :line-pad (lambda () zetta-header-line-svg-line-pad)
+    :background (lambda () zetta-header-line-svg-background)
+    :pad-y (lambda () zetta-header-line-svg-pad-y)
+    :margin-y (lambda () zetta-header-line-svg-margin-y)
+    ;; The icon is centred in the width it reserves: reserve all of it.
+    ;; The engine scales the number by the text scale, so undo that here.
+    :icon-width (lambda () (round (/ (svg-line--window-width) (svg-line--text-scale))))
+    :icon #'zetta-tmuxel--masthead-icon
+    :icon-color (lambda () (symbol-value (nth 2 (zetta-tmuxel--masthead-mood))))
+    :icon-scale (lambda () (or (bound-and-true-p zetta-tab-bar-svg-icon-scale) 1.9))
+    :foreground (lambda () (or (bound-and-true-p brushup-fg-3) "#cccccc"))))
+
+(defun zetta-tmuxel--masthead-refresh (_snap)
+  "Redraw the sidebar's masthead, its agents having changed perhaps.
+After the sidebar's own reconcile, which takes in the new snapshot."
+  (when-let* ((sidebar (get-buffer "*tmuxel-sidebar*")))
+    (with-current-buffer sidebar (force-mode-line-update))))
+
+(defun zetta-tmuxel-masthead-setup ()
+  "Give this sidebar the robot masthead for its header line."
+  (when (fboundp 'svg-line--render-zetta-tmuxel-masthead)
+    (setq-local header-line-format
+                '((:eval (propertize (svg-line--render-zetta-tmuxel-masthead)
+                                     'help-echo (zetta-tmuxel--masthead-help)))))))
+
 ;;; Agents in gptel's words: turn summaries and tidied prompts
 ;;
 ;; When an agent's turn ends, Haiku writes one line on what it did:
@@ -589,6 +678,8 @@ so, and the preview is the project's file; nothing starts before RET."
   ;; survives closing it.
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-margin-setup)
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-line-number-font)
+  (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-masthead-setup)
+  (add-hook 'tmuxel-reconcile-functions #'zetta-tmuxel--masthead-refresh 90)
   ;; No line highlight: hl-line underlines (modules/ui/hl-line.el), which
   ;; on a row of three lines drew three rules; they also stayed when you
   ;; went to a terminal, which has no highlight of its own to replace them.

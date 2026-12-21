@@ -61,7 +61,9 @@ one of yours or a command still running, shows `change`.
 **Each file is a section.** Its heading is a band across the window:
 `▼` (or `▶` when folded), the path, its own `+added −removed`, notes
 such as `new file`, `deleted`, `renamed from …`, `staged` or `partly
-staged`, and the agents that edited it since the baseline. git's
+staged`, what `agent-diff-file-notes-functions` say about it (in bold;
+zetta's module puts the file's error and warning counts there), and
+the agents that edited it since the baseline. git's
 `index`, `---` and `+++` lines are left out: the heading says what they
 did, and staging builds its patches from the diff itself. A blank line
 separates files.
@@ -351,12 +353,16 @@ and refreshes when it is shown again.
 Faces: `agent-diff-file-heading` (the band), `agent-diff-tag`,
 `agent-diff-added`, `agent-diff-removed`, `agent-diff-agent`,
 `agent-diff-recent`, `agent-diff-staged`, `agent-diff-fresh` (the
-flash), `agent-diff-reviewed` and `agent-diff-folded`.
+flash), `agent-diff-reviewed`, `agent-diff-folded` and
+`agent-diff-note`.
 
 For other packages: `agent-diff-agent-totals` and
 `agent-diff-pane-totals` return the counts, `agent-diff-show-agent`
 opens an agent's diff, and `agent-diff-totals-changed-hook` runs when
-the counts change.
+the counts change. `agent-diff-file-notes-functions` are called with
+a file's absolute name and return a string for its heading, or nil;
+when what they would say changes, `agent-diff-redraw` draws the diff
+buffers on screen again without running git.
 
 ## Troubleshooting
 

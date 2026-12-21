@@ -203,10 +203,22 @@ is used, and it fades into the default background."
   "Face of a hunk you marked reviewed."
   :group 'agent-diff)
 
+(defface agent-diff-note '((t :inherit bold))
+  "Face of what `agent-diff-file-notes-functions' say about a file.
+Bold, not a colour: an error count is worth seeing, not alarming."
+  :group 'agent-diff)
+
 (defface agent-diff-folded '((t :inherit bold :inverse-video t))
   "Face of the note on a folded file's heading.
 It stands out: a folded file hides changes the totals count."
   :group 'agent-diff)
+
+(defvar agent-diff-file-notes-functions nil
+  "Functions that say something about a file in its heading.
+Each is called with the file's absolute name and returns a string, or
+nil to say nothing; the strings follow the file's tags.  An error
+count from the file's language server, say.  When what they would say
+changes, call `agent-diff-redraw'.")
 
 ;;;; State
 
@@ -701,6 +713,19 @@ in, as many lines into it as they were, or where that file now ends."
     (when (string-match-p "^Binary files" text) (push "binary" tags))
     (nreverse tags)))
 
+(defun agent-diff--file-notes (path)
+  "Return what `agent-diff-file-notes-functions' say about PATH.
+A function that fails says nothing: a heading is no place for an error."
+  (let ((file (expand-file-name path agent-diff--root))
+        notes)
+    (run-hook-wrapped 'agent-diff-file-notes-functions
+                      (lambda (f)
+                        (let ((note (ignore-errors (funcall f file))))
+                          (when (and (stringp note) (not (string-empty-p note)))
+                            (push note notes)))
+                        nil))
+    (nreverse notes)))
+
 (defun agent-diff--heading (file)
   "Return FILE's heading line, newline included.
 The line carries the property `agent-diff-file', its path: that is how
@@ -713,6 +738,7 @@ fallback font here and make the line taller."
          (tags (append (agent-diff--file-tags file)
                        (pcase staged ('staged '("staged")) ('partly '("partly staged")))))
          (lines (+ (plist-get file :added) (plist-get file :removed)))
+         (notes (agent-diff--file-notes path))
          (text (concat
                 (if folded "▶ " "▼ ")
                 path "  "
@@ -720,6 +746,7 @@ fallback font here and make the line taller."
                 " "
                 (propertize (format "−%d" (plist-get file :removed)) 'face 'agent-diff-removed)
                 (if tags (propertize (concat "  " (string-join tags " · ")) 'face 'agent-diff-tag) "")
+                (if notes (propertize (concat "  " (string-join notes " · ")) 'face 'agent-diff-note) "")
                 (if who (concat "  " (mapconcat #'agent-diff--agent-label who ", ")) "")
                 (if folded
                     (concat "  "
@@ -1516,6 +1543,16 @@ While a refresh runs, one more is done once it ends."
     (when (and (buffer-local-value 'agent-diff--stale buffer)
                (get-buffer-window buffer 'visible))
       (agent-diff--changed buffer))))
+
+(defun agent-diff-redraw (&optional buffer)
+  "Draw BUFFER's diff again from what it has, without running git.
+BUFFER defaults to every diff buffer on screen: for what changes
+outside the repository, such as `agent-diff-file-notes-functions'."
+  (dolist (b (if buffer (list buffer) (agent-diff--buffers)))
+    (when (and (buffer-live-p b) (or buffer (get-buffer-window b 'visible)))
+      (with-current-buffer b
+        (when agent-diff--all
+          (agent-diff--render agent-diff--all))))))
 
 (defun agent-diff--buffers ()
   "Return the live diff buffers."

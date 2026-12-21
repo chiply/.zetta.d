@@ -209,6 +209,38 @@
           (should-not (string-search string (buffer-string)))
         (should (string-search string (buffer-string)))))))
 
+(ert-deftest agent-diff-test-file-notes ()
+  (agent-diff-test--with-repo
+    (agent-diff-test--replace-line "a.txt" "a3" "A3")
+    (agent-diff-test--replace-line "b.txt" "b3" "B3")
+    (let* ((notes (make-hash-table :test #'equal))
+           (agent-diff-file-notes-functions
+            (list (lambda (file) (gethash file notes))
+                  (lambda (_) (error "Broken"))))
+           (buffer (agent-diff-buffer dir))
+           (heading (lambda (path)
+                      (with-current-buffer buffer
+                        (let ((h (assoc path (agent-diff--headings))))
+                          (buffer-substring-no-properties (nth 1 h) (save-excursion
+                                                                      (goto-char (nth 1 h))
+                                                                      (line-end-position))))))))
+      (agent-diff-test--settle buffer)
+      ;; Nothing to say, and a function that fails says nothing.
+      (should-not (string-match-p "error" (funcall heading "a.txt")))
+      (puthash (expand-file-name "a.txt" dir) "2 errors" notes)
+      ;; Drawn again without git, and only a.txt's heading says it.
+      (with-current-buffer buffer
+        (let ((agent-diff-git-program "/nonexistent/git"))
+          (agent-diff-redraw buffer))
+        (should-not agent-diff--process))
+      (should (string-match-p "+1 −1  2 errors\\'" (funcall heading "a.txt")))
+      (should-not (string-match-p "errors" (funcall heading "b.txt")))
+      (with-current-buffer buffer
+        (let ((h (assoc "a.txt" (agent-diff--headings))))
+          (goto-char (nth 1 h))
+          (search-forward "2 errors")
+          (should (memq 'agent-diff-note (ensure-list (get-text-property (1- (point)) 'face)))))))))
+
 (ert-deftest agent-diff-test-ere-quote ()
   (should (equal (agent-diff--ere-quote "a.b/c+(d)") "a\\.b/c\\+\\(d\\)"))
   (should (equal (agent-diff--ere-quote "x\\y") "x\\\\y")))

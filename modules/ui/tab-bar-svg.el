@@ -202,13 +202,14 @@ its own via `zetta-svg-seg-fonts'."
            zetta-tab-bar-recursion-icon " " zetta-tab-bar-recursion-level " "
            recursion-indicator--string))
    ;; line 2 -- modal etc left; <analog clock spans the centre>; agent
-   ;; changes this turn, font preset, feeds, mail right
+   ;; changes this turn, unreviewed agent lines, font preset, feeds, mail right
    (list :left '(zetta-tab-bar-svg--modal " "
                  zetta-tab-bar-current-thing
                  zetta-gptel-processes
                  blinker-tab-bar)
          :center nil
          :right '(zetta-tab-bar-svg--agent-diff "  "
+                  zetta-tab-bar-svg--agent-review "  "
                   zetta-tab-bar-font-preset "  "
                   zetta-tab-bar-svg--elfeed "  " zetta-tab-bar-svg--mu4e))
    ;; line 3 -- Spotify left; clock centre (it spans all 3 rows); battery/space-tree right

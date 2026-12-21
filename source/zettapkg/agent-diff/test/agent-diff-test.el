@@ -27,6 +27,9 @@
   (declare (indent 0))
   `(let* ((dir (file-name-as-directory (make-temp-file "agent-diff-test" t)))
           (default-directory dir)
+          ;; Never the real logs and review marks.
+          (agent-diff-log-directory (make-temp-file "agent-diff-state" t))
+          (agent-diff--reviews nil)
           (process-environment (append '("GIT_CONFIG_NOSYSTEM=1" "HOME=/nonexistent"
                                          "GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@t"
                                          "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@t")
@@ -44,7 +47,8 @@
        (dolist (b (buffer-list))
          (when (equal (buffer-local-value 'agent-diff--root b) dir)
            (kill-buffer b)))
-       (delete-directory dir t))))
+       (delete-directory dir t)
+       (delete-directory agent-diff-log-directory t))))
 
 (defun agent-diff-test--settle (buffer)
   "Refresh BUFFER and wait until it has rendered."
@@ -589,6 +593,58 @@
     (while (and (not (setq value (funcall pred))) (< (float-time) deadline))
       (accept-process-output nil 0.05))
     value))
+
+(ert-deftest agent-diff-test-unreviewed ()
+  (skip-unless (executable-find "fswatch"))
+  (agent-diff-test--with-repo
+    (let ((now (truncate (float-time))))
+      (unwind-protect
+          (progn
+            ;; Two hunks by an agent, one by hand.
+            (agent-diff-test--log dir :event "turn" :session "s1" :agent "alpha" :at (- now 60)
+                                  :tree (agent-diff-test--snapshot))
+            (agent-diff-test--replace-line "a.txt" "a3" "a3 by alpha")
+            (agent-diff-test--replace-line "a.txt" "a30" "a30 by alpha")
+            (agent-diff-test--log dir :event "edit" :session "s1" :at (- now 50)
+                                  :path "a.txt" :tool "Edit")
+            (agent-diff-test--replace-line "b.txt" "b3" "b3 by hand")
+            (agent-diff-track-mode 1)
+            (should (agent-diff-test--wait
+                     (lambda () (equal (cdr (car (agent-diff-unreviewed)))
+                                       (list (file-truename dir) :hunks 2 :lines 4 :files 1)))))
+            ;; Marked in the diff: counted again at once, and kept.
+            (let ((buffer (agent-diff-buffer (file-truename dir))))
+              (agent-diff-test--settle buffer)
+              (with-current-buffer buffer
+                (goto-char (point-min))
+                (search-forward "+a3 by alpha")
+                (agent-diff-toggle-reviewed)
+                (should (equal (agent-diff--reviewed-count) '(1 . 3))))
+              (should (equal (plist-get (car (agent-diff-unreviewed)) :hunks) 1))
+              (agent-diff--write-reviews)
+              (should (file-exists-p (agent-diff-reviews-file)))
+              (kill-buffer buffer))
+            ;; Read back by a new Emacs.
+            (setq agent-diff--reviews nil)
+            (let ((buffer (agent-diff-buffer (file-truename dir))))
+              (agent-diff-test--settle buffer)
+              (with-current-buffer buffer
+                (should (equal (agent-diff--reviewed-count) '(1 . 3)))
+                ;; Against the turn, the hunks are other ones: marks stay.
+                (agent-diff-set-baseline 'turn)
+                (agent-diff-test--settle buffer)
+                (should (= (hash-table-count agent-diff--reviewed) 1)))
+              ;; Staged: one hunk of alpha's not reviewed; b.txt is not alpha's.
+              (agent-diff-test--git "add" "a.txt" "b.txt")
+              (should (equal (agent-diff-unreviewed-staged dir) '(1 . 2)))
+              ;; Committed, it is gone from the diff, and its mark too.
+              (agent-diff-test--git "commit" "-q" "-m" "alpha")
+              (with-current-buffer buffer
+                (agent-diff-set-baseline 'head)
+                (agent-diff-test--settle buffer)
+                (should (= (hash-table-count agent-diff--reviewed) 0)))
+              (kill-buffer buffer)))
+        (agent-diff-track-mode -1)))))
 
 (ert-deftest agent-diff-test-track-mode ()
   (skip-unless (executable-find "fswatch"))

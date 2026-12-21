@@ -1058,10 +1058,17 @@ with no agent's edit logged go into the latest edits."
       ;; So are folded ones: a changed hunk shows again.
       (maphash (lambda (key _) (unless (gethash key seen) (remhash key agent-diff--hidden)))
                agent-diff--hidden))
-    (when agent-diff--reviewed
-      ;; Reviewed hunks that are gone, or changed, are forgotten.
-      (maphash (lambda (key _) (unless (gethash key seen) (remhash key agent-diff--reviewed)))
-               agent-diff--reviewed))
+    (when (and agent-diff--reviewed (eq agent-diff--baseline 'head)
+               (> (hash-table-count agent-diff--reviewed) 0))
+      ;; Reviewed hunks that are gone, or changed, are forgotten; only
+      ;; against HEAD, where every change shows: against a turn, a hunk
+      ;; is a different one.
+      (let ((ids (make-hash-table :test #'equal)) gone)
+        (maphash (lambda (key _) (puthash (agent-diff--review-id key) t ids)) seen)
+        (maphash (lambda (id _) (unless (gethash id ids) (push id gone))) agent-diff--reviewed)
+        (when gone
+          (dolist (id gone) (remhash id agent-diff--reviewed))
+          (agent-diff--reviews-changed agent-diff--root))))
     (let ((now (float-time)))
       (dolist (path fresh-paths)
         (unless (agent-diff--logged-recently path now)
@@ -1155,7 +1162,7 @@ FRESH is what `agent-diff--fresh-keys' returns."
   (remove-overlays (point-min) (point-max) 'agent-diff-reviewed t)
   (when (and agent-diff--reviewed (> (hash-table-count agent-diff--reviewed) 0))
     (pcase-dolist (`(,key ,beg ,end) (agent-diff--buffer-hunks))
-      (when (gethash key agent-diff--reviewed)
+      (when (agent-diff--reviewed-p key)
         (let ((ov (make-overlay beg end))
               (mark (make-overlay (save-excursion (goto-char beg) (line-end-position))
                                   (save-excursion (goto-char beg) (line-end-position)))))
@@ -1166,22 +1173,88 @@ FRESH is what `agent-diff--fresh-keys' returns."
           (overlay-put mark 'agent-diff-reviewed t)
           (overlay-put mark 'after-string (propertize "  reviewed" 'face 'agent-diff-staged)))))))
 
+(defvar agent-diff--reviews nil
+  "The hunks marked reviewed: (FILE . TABLE), TABLE a repository's root to
+a table of the ids of its reviewed hunks.  FILE is where they were read
+from, `agent-diff-reviews-file'.")
+
+(defvar agent-diff--reviews-timer nil
+  "Timer that writes the reviewed hunks, if pending.")
+
+(defun agent-diff-reviews-file ()
+  "Return the file that keeps which hunks were marked reviewed."
+  (expand-file-name "reviewed.eld" agent-diff-log-directory))
+
+(defun agent-diff--review-id (key)
+  "Return the id a reviewed hunk is kept under: KEY, hashed."
+  (secure-hash 'sha1 key))
+
+(defun agent-diff--reviews-of (root)
+  "Return the table of the reviewed hunks of repository ROOT.
+Marks survive the diff buffer and Emacs: they are kept in
+`agent-diff-reviews-file'."
+  (let ((file (agent-diff-reviews-file)))
+    (unless (equal (car agent-diff--reviews) file)
+      (let ((all (make-hash-table :test #'equal)))
+        (when (file-readable-p file)
+          (pcase-dolist (`(,r . ,ids)
+                         (ignore-errors
+                           (with-temp-buffer (insert-file-contents file) (read (current-buffer)))))
+            (let ((table (make-hash-table :test #'equal)))
+              (dolist (id ids) (puthash id t table))
+              (puthash r table all))))
+        (setq agent-diff--reviews (cons file all))))
+    (or (gethash root (cdr agent-diff--reviews))
+        (puthash root (make-hash-table :test #'equal) (cdr agent-diff--reviews)))))
+
+(defun agent-diff--reviewed-p (key &optional table)
+  "Return non-nil when the hunk KEY is marked reviewed in TABLE.
+TABLE defaults to this buffer's repository's."
+  (let ((table (or table agent-diff--reviewed)))
+    (and table (gethash (agent-diff--review-id key) table))))
+
+(defun agent-diff--write-reviews ()
+  "Write the reviewed hunks to `agent-diff-reviews-file'."
+  (setq agent-diff--reviews-timer nil)
+  (when agent-diff--reviews
+    (let ((file (car agent-diff--reviews)) all)
+      (maphash (lambda (root table)
+                 (let (ids)
+                   (maphash (lambda (id _) (push id ids)) table)
+                   (when ids (push (cons root (sort ids #'string<)) all))))
+               (cdr agent-diff--reviews))
+      (make-directory (file-name-directory file) t)
+      (let ((tmp (make-temp-file (expand-file-name "reviewed" (file-name-directory file)))))
+        (with-temp-file tmp
+          (let ((print-length nil) (print-level nil))
+            (prin1 (sort all (lambda (a b) (string< (car a) (car b)))) (current-buffer))
+            (insert "\n")))
+        (rename-file tmp file t)))))
+
+(defun agent-diff--reviews-changed (root)
+  "Note that the reviewed hunks of ROOT changed: write them, count again."
+  (unless (timerp agent-diff--reviews-timer)
+    (setq agent-diff--reviews-timer (run-with-idle-timer 1 nil #'agent-diff--write-reviews)))
+  (agent-diff--retally root))
+
 (defun agent-diff--reviewed-count ()
   "Return (REVIEWED . ALL), counting the hunks shown."
   (let ((all 0) (done 0))
     (dolist (file agent-diff--files)
       (dolist (key (agent-diff--file-keys file))
         (cl-incf all)
-        (when (and agent-diff--reviewed (gethash key agent-diff--reviewed)) (cl-incf done))))
+        (when (agent-diff--reviewed-p key) (cl-incf done))))
     (cons done all)))
 
 (defun agent-diff--set-reviewed (keys)
   "Mark KEYS reviewed, or unmark them all if they all are."
   (unless agent-diff--reviewed
-    (setq agent-diff--reviewed (make-hash-table :test #'equal)))
-  (if (seq-every-p (lambda (k) (gethash k agent-diff--reviewed)) keys)
-      (dolist (k keys) (remhash k agent-diff--reviewed))
-    (dolist (k keys) (puthash k t agent-diff--reviewed)))
+    (setq agent-diff--reviewed (agent-diff--reviews-of agent-diff--root)))
+  (let ((ids (mapcar #'agent-diff--review-id keys)))
+    (if (seq-every-p (lambda (id) (gethash id agent-diff--reviewed)) ids)
+        (dolist (id ids) (remhash id agent-diff--reviewed))
+      (dolist (id ids) (puthash id t agent-diff--reviewed))))
+  (agent-diff--reviews-changed agent-diff--root)
   (agent-diff--mark-reviewed)
   (force-mode-line-update))
 
@@ -1745,7 +1818,11 @@ separated by tabs."
    "  \"$GIT\" cat-file -e \"$ref^{tree}\" || continue\n"
    "  \"$GIT\" -c core.quotepath=off diff --numstat --no-renames \"$ref\" \"$tree\""
    " | awk -v n=\"$name\" 'BEGIN {OFS=\"\\t\"} {print n, $0}'\n"
-   "done\n"))
+   "done\n"
+   ;; Against HEAD, as the diff buffer shows it: for what is not reviewed.
+   "echo agent-diff-head-diff\n"
+   "\"$GIT\" -c core.quotepath=off -c diff.noprefix=false diff --no-color --no-ext-diff"
+   " -M --src-prefix=a/ --dst-prefix=b/ \"$head\" \"$tree\"\n"))
 
 (defun agent-diff--track-update (buffer)
   "Count the agents of the tracker BUFFER, in the background."
@@ -1764,7 +1841,7 @@ separated by tabs."
                                       (and (plist-get a :session-tree)
                                            (format "session:%s=%s" sid (plist-get a :session-tree)))))))
                       (agent-diff--track-agents))))
-          (if (null words)
+          (if (null (agent-diff--track-agents))
               (agent-diff--track-done buffer "")
             (let ((out (generate-new-buffer " *agent-diff-track-out*"))
                   (default-directory agent-diff--root)
@@ -1802,10 +1879,113 @@ separated by tabs."
         (cl-incf files)))
     (list added removed files)))
 
+(defvar-local agent-diff--head-files nil
+  "In a tracker buffer: the files agents changed, as diffed against HEAD.")
+
+(defvar-local agent-diff--unreviewed nil
+  "In a tracker buffer: what agents changed that is not marked reviewed.
+A plist: :hunks, :lines (added and removed) and :files; nil for none.")
+
+(defun agent-diff--agent-paths ()
+  "Return a table of the paths the agents counted have edited."
+  (let ((paths (make-hash-table :test #'equal)))
+    (dolist (sid (agent-diff--track-agents))
+      (maphash (lambda (path _) (puthash path t paths))
+               (plist-get (agent-diff--agent sid) :edits)))
+    paths))
+
+(defun agent-diff--hunk-lines (hunk)
+  "Return how many lines HUNK adds and removes."
+  (with-temp-buffer
+    (insert hunk)
+    (goto-char (point-min))
+    (forward-line 1)
+    (let ((n 0))
+      (while (re-search-forward "^[-+]" nil t) (cl-incf n))
+      n)))
+
+(defun agent-diff--tally (files table)
+  "Return what of FILES is not marked reviewed in TABLE, as a plist.
+:hunks, :lines and :files count it; nil when everything is."
+  (let ((hunks 0) (lines 0) (count 0))
+    (dolist (file files)
+      (let ((any nil))
+        (dolist (hunk (cdr (agent-diff--hunks (plist-get file :text))))
+          (let ((key (agent-diff--key (plist-get file :path)
+                                      (substring hunk (or (string-search "\n" hunk) (length hunk))))))
+            (unless (agent-diff--reviewed-p key table)
+              (setq any t)
+              (cl-incf hunks)
+              (cl-incf lines (agent-diff--hunk-lines hunk)))))
+        (when any (cl-incf count))))
+    (and (> hunks 0) (list :hunks hunks :lines lines :files count))))
+
+(defun agent-diff--retally (root)
+  "Count again what is not reviewed in the tracker of ROOT, without git."
+  (maphash (lambda (_key buffer)
+             (when (and (buffer-live-p buffer)
+                        (equal (buffer-local-value 'agent-diff--root buffer) root))
+               (with-current-buffer buffer
+                 (let ((now (agent-diff--tally agent-diff--head-files
+                                               (agent-diff--reviews-of root))))
+                   (unless (equal now agent-diff--unreviewed)
+                     (setq agent-diff--unreviewed now)
+                     (run-hooks 'agent-diff-totals-changed-hook))))))
+           agent-diff--trackers))
+
+(defun agent-diff-unreviewed ()
+  "Return what agents changed that nobody marked reviewed, by repository.
+Each is a plist: :root, and :hunks, :lines and :files, counting the
+hunks against HEAD in the files the agents tracked edited.  Repositories
+with none are left out."
+  (let (all)
+    (maphash (lambda (_key buffer)
+               (when-let* (((buffer-live-p buffer))
+                           (counts (buffer-local-value 'agent-diff--unreviewed buffer)))
+                 (push (cons :root (cons (buffer-local-value 'agent-diff--root buffer) counts))
+                       all)))
+             agent-diff--trackers)
+    (sort all (lambda (a b) (> (plist-get a :lines) (plist-get b :lines))))))
+
+(defun agent-diff-unreviewed-staged (root)
+  "Return how many staged hunks of agents' files in ROOT are not reviewed.
+The value is (HUNKS . LINES).  A hunk staged in part is a different hunk
+from the one you marked, and counts as not reviewed."
+  (let* ((root (file-name-as-directory (file-truename root)))
+         (tracker (seq-find (lambda (b) (equal (buffer-local-value 'agent-diff--root b) root))
+                            (hash-table-values agent-diff--trackers)))
+         (paths (and tracker (with-current-buffer tracker (agent-diff--agent-paths)))))
+    (if (or (null paths) (zerop (hash-table-count paths)))
+        (cons 0 0)
+      (let* ((default-directory root)
+             (output (with-temp-buffer
+                       (call-process agent-diff-git-program nil t nil
+                                     "-c" "core.quotepath=off" "-c" "diff.noprefix=false"
+                                     "diff" "--cached" "--no-color" "--no-ext-diff" "-M"
+                                     "--src-prefix=a/" "--dst-prefix=b/")
+                       (buffer-string)))
+             (files (seq-filter (lambda (f) (gethash (plist-get f :path) paths))
+                                (agent-diff-parse output)))
+             (counts (agent-diff--tally files (agent-diff--reviews-of root))))
+        (cons (or (plist-get counts :hunks) 0) (or (plist-get counts :lines) 0))))))
+
 (defun agent-diff--track-done (buffer output)
-  "Take the numstat OUTPUT of the tracker BUFFER into the totals."
+  "Take the numstat OUTPUT of the tracker BUFFER into the totals.
+After the numstat lines, OUTPUT has the diff against HEAD."
   (with-current-buffer buffer
-    (let ((rows (make-hash-table :test #'equal)) totals)
+    (let* ((at (string-search "agent-diff-head-diff\n" output))
+           (head-diff (if at (substring output (+ at (length "agent-diff-head-diff\n"))) ""))
+           (output (if at (substring output 0 at) output))
+           (rows (make-hash-table :test #'equal)) totals)
+      (let ((paths (agent-diff--agent-paths)))
+        (setq agent-diff--head-files
+              (seq-filter (lambda (f) (gethash (plist-get f :path) paths))
+                          (agent-diff-parse head-diff))))
+      (let ((now (agent-diff--tally agent-diff--head-files
+                                    (agent-diff--reviews-of agent-diff--root))))
+        (unless (equal now agent-diff--unreviewed)
+          (setq agent-diff--unreviewed now)
+          (run-hooks 'agent-diff-totals-changed-hook)))
       (dolist (line (split-string output "\n" t))
         (pcase (split-string line "\t")
           (`(,name ,added ,removed . ,path)
@@ -2257,7 +2437,8 @@ Signal an error with git's message if it fails."
           (agent-diff-mode)
           (setq agent-diff--root root
                 default-directory root
-                agent-diff--key (file-name-base (agent-diff-log-file root)))
+                agent-diff--key (file-name-base (agent-diff-log-file root))
+                agent-diff--reviewed (agent-diff--reviews-of root))
           (agent-diff-refresh)
           (agent-diff--watch)
           (agent-diff--watch-log)

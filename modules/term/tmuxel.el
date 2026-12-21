@@ -17,7 +17,9 @@
 ;; (everything, no-tools, conversation), , T S keeps it in a file under
 ;; `tmuxel-org-keep-directory' (the kb's notes/agents/ where there is a
 ;; kb, else ~/org/agents/) that Org Remark can mark up, and , T e exports
-;; it at a level with the highlights.
+;; it at a level with the highlights.  A highlight in a kept chat becomes
+;; a note in `tmuxel-org-notes-directory' (the kb's notes/from-agents/,
+;; else ~/org/agent-notes/), linked both ways.
 ;; , T is the prefix (`tmuxel-command-map'):
 ;;   , T w  tree (like PREFIX w)    , T s  sessions    , T p  panes
 ;;   , T a  act on a target         , T r/R rename window/session
@@ -29,6 +31,7 @@
 ;;   , T P  yank a tmux paste buffer, T Y  copy region to tmux
 ;;   , T i  tmuxinator project: open its session, starting it if need be
 ;;          (tmux's own PREFIX P, with the project's file as preview)
+;;   , T d  tidy the dictated prompt below the line (gptel; see below)
 ;;   , T n  jump to the agent that wants you (blocked, then done)
 ;;   , T N  one-line note on this agent, such as whom you wait for (i in
 ;;          the sidebar; empty takes it away)
@@ -301,6 +304,99 @@ few steps, the tree barely there."
   "The icon of tmuxel candidate CAND and a space, for completion UIs."
   (concat (or (tmuxel-candidate-icon cand) " ") " "))
 
+;;; Agents in gptel's words: turn summaries and tidied prompts
+;;
+;; When an agent's turn ends, Haiku writes one line on what it did:
+;; tmuxel shows it under the agent in the sidebar and puts it at the
+;; end of the turn in the agent's Org buffer (`tmuxel-summary-function').
+;; , T d tidies the prompt you dictated, below the line of an agent's
+;; Org buffer, through `gptel-rewrite': the tidied text shows over yours
+;; until you accept it (C-c C-a), diff it (C-c C-d) or reject it
+;; (C-c C-k); C-c C-c will not send while it waits.
+
+(defcustom zetta-tmuxel-summary-backend "Claude"
+  "The gptel backend, by name, that writes the summaries of agents' turns."
+  :type 'string :group 'zetta)
+
+(defcustom zetta-tmuxel-summary-model 'claude-haiku-4-5-20251001
+  "The model that writes the summaries of agents' turns: a cheap one."
+  :type 'symbol :group 'zetta)
+
+(defvar zetta-tmuxel--summary-system
+  "You summarize one turn of a coding agent's work for its user, who runs \
+several agents and glances at a sidebar to tell them apart.  Reply with one \
+line of at most 12 words saying what the turn did or found, past tense, no \
+subject (\"Moved the lint check into a hook; 3 files\").  Name files or \
+features, not tools.  No quotes, no Markdown, no full stop."
+  "What the summary model is told.")
+
+(declare-function gptel-request "gptel")
+(declare-function gptel--suffix-rewrite "gptel-rewrite")
+(defvar gptel--known-backends)
+(defvar gptel--rewrite-directive)
+;; Special, so the let below binds gptel's own settings even when this
+;; file is compiled before gptel is loaded.
+(defvar gptel-backend)
+(defvar gptel-model)
+(defvar gptel-use-tools)
+(defvar gptel-use-context)
+(defvar gptel-stream)
+(defvar gptel-include-reasoning)
+(defvar tmuxel-org--prompt-start)
+
+(defun zetta-tmuxel-summarize (turn callback)
+  "Have `zetta-tmuxel-summary-model' summarize TURN; give CALLBACK the line.
+A failed request gives it nil, and says nothing: the sidebar goes on
+without a summary."
+  (condition-case nil
+      (progn
+        (require 'gptel)
+        (let ((backend (alist-get zetta-tmuxel-summary-backend gptel--known-backends
+                                  nil nil #'equal)))
+          (when backend
+            (with-current-buffer (get-buffer-create " *zetta-tmuxel-summary*")
+              (let ((gptel-backend backend)
+                    (gptel-model zetta-tmuxel-summary-model)
+                    (gptel-use-tools nil)
+                    (gptel-use-context nil)
+                    (gptel-stream nil)
+                    (gptel-include-reasoning nil))
+                (gptel-request turn
+                  :system zetta-tmuxel--summary-system
+                  :callback (lambda (response _info)
+                              (funcall callback (and (stringp response) response)))))))))
+    (error (funcall callback nil))))
+
+(defvar zetta-tmuxel--tidy-directive
+  "You tidy a prompt that a developer dictated by voice to a coding agent.  \
+Fix what speech recognition got wrong, and remove filler, false starts and \
+repetition.  Keep every request, question, constraint, name, path, number \
+and example, the developer's first person and their way of putting things; \
+keep the order unless it is muddled.  Add nothing, answer nothing.  Plain \
+text with paragraphs; no line may start with an asterisk.  Reply with the \
+tidied prompt only."
+  "What `zetta-tmuxel-tidy-prompt' tells the model.")
+
+(defun zetta-tmuxel-tidy-prompt ()
+  "Tidy the prompt below the line of this agent's Org buffer, with gptel.
+The tidied text shows over yours until you accept, diff or reject it, as
+in `gptel-rewrite'; it uses gptel's backend and model."
+  (interactive)
+  (unless (bound-and-true-p tmuxel-org--prompt-start)
+    (user-error "Not in an agent's Org buffer"))
+  (let ((beg (save-excursion (goto-char tmuxel-org--prompt-start)
+                             (skip-chars-forward " \t\n") (point)))
+        (end (save-excursion (goto-char (point-max))
+                             (skip-chars-backward " \t\n") (point))))
+    (when (>= beg end) (user-error "Nothing to tidy: write it below the line first"))
+    (require 'gptel-rewrite)
+    (goto-char end)
+    (push-mark beg t t)
+    (let ((gptel--rewrite-directive zetta-tmuxel--tidy-directive))
+      (gptel--suffix-rewrite "Tidy this dictated prompt."))
+    (deactivate-mark)
+    (message "Tidying… then C-c C-a accepts, C-c C-d diffs, C-c C-k rejects")))
+
 ;;; tmuxinator projects
 
 (declare-function consult--read "consult")
@@ -433,6 +529,13 @@ so, and the preview is the project's file; nothing starts before RET."
   :custom
   ;; Kept agent chats go to the kb, but only on a machine that has one:
   ;; a work machine keeps them out of it.
+  ;; A highlight in a kept chat becomes a note of its own (the passage,
+  ;; and a link to its turn): in the kb where there is one, else locally.
+  (tmuxel-org-notes-directory (if (file-directory-p zetta-kb-dir)
+                                  (zetta-kb-file "notes/from-agents/")
+                                "~/org/agent-notes/"))
+  ;; One line on each agent turn, by Haiku (above).
+  (tmuxel-summary-function #'zetta-tmuxel-summarize)
   (tmuxel-org-keep-directory (if (file-directory-p zetta-kb-dir)
                                  (zetta-kb-file "notes/agents/")
                                "~/org/agents/"))
@@ -471,6 +574,9 @@ so, and the preview is the project's file; nothing starts before RET."
   :config
   (tmuxel-mode 1)
   (keymap-set tmuxel-command-map "i" #'zetta-tmuxinator)
+  (keymap-set tmuxel-command-map "d" #'zetta-tmuxel-tidy-prompt)
+  (with-eval-after-load 'org-remark
+    (advice-add 'org-remark-highlight-mark :after #'tmuxel-org-note-on-highlight))
   (add-hook 'tmuxel-icon-functions #'zetta-tmuxel-icon)
   (with-eval-after-load 'tmuxel-sidebar
     (if (fboundp 'zetta-when-graphic-frame)

@@ -594,6 +594,16 @@ cmd_doctor() {
     fi
 
     echo ""
+
+    # Agent setup: Claude Code's hooks, plugins, language servers and MCP
+    # servers, and no kb on the work profile.  The check lives with the
+    # setup, in ~/.files.
+    echo ""
+    if [[ -x "$HOME/.files/doctor_claude.sh" ]]; then
+        "$HOME/.files/doctor_claude.sh" || true
+    else
+        _warn "No ~/.files/doctor_claude.sh: the agent setup was not checked"
+    fi
 }
 
 # ——————————————————————————————————————————

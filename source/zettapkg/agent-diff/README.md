@@ -243,7 +243,10 @@ theme. Only diff buffers are affected, not Magit or other diffs.
   `reviewed` and moves to the next hunk, so pressing `r` repeatedly
   works through the diff. A mark clears itself as soon as that hunk
   changes again; changes elsewhere leave it alone. The header counts
-  them.
+  them. The marks are kept per repository in `reviewed.eld` in
+  `agent-diff-log-directory`, so they outlast the buffer and Emacs, and
+  every diff of the repository shares them. A commit drops the marks of
+  the hunks it took.
 
 ## The sidebar and the tab bar
 
@@ -270,6 +273,12 @@ this session, in the files that agent edited.
   agent has changed something this turn. Hover for each agent and its
   repository, click to open the latest agent's diff, and use the menu to
   open any of them.
+- **Unreviewed lines.** The tracker also counts, against HEAD, the lines
+  agents changed in the files they edited that are not marked reviewed.
+  `agent-diff-unreviewed` returns them per repository, and
+  `agent-diff-unreviewed-staged` counts the staged ones, for a check
+  before a commit. In zetta the tab bar shows `N unreviewed`, and Magit
+  asks before committing staged agent hunks that nobody marked.
 
 ## Setup
 

@@ -44,6 +44,8 @@
 ;; the diff in a sidebar beside it), and the tab bar sums the turn
 ;; (`zetta-tab-bar-svg--agent-diff' in line-utils.el).  Neutral faces:
 ;; chrome encodes prominence, not red and green.
+;; Review: marks are kept, the tab bar counts what agents changed that
+;; is not marked, and Magit asks before committing it (see "Review").
 ;; Errors: each file's heading counts its errors and warnings, from
 ;; lsp-mode, flycheck or flymake (see "Errors in the files agents
 ;; changed" below).
@@ -584,6 +586,32 @@ Once for a burst: a language server reports file after file."
   (add-hook 'lsp-diagnostics-updated-hook #'zetta-agent-diff--diagnostics-changed))
 (with-eval-after-load 'flycheck
   (add-hook 'flycheck-after-syntax-check-hook #'zetta-agent-diff--diagnostics-changed))
+
+;;; Review: what agents changed that nobody reviewed
+;;
+;; r and R in the diff mark hunks reviewed; the marks are kept (in
+;; agent-diff's state directory) until the hunk changes or is committed.
+;; The tab bar counts the lines agents changed that are not marked
+;; (`zetta-tab-bar-svg--agent-review' in line-utils.el), and Magit asks
+;; before it commits staged hunks of theirs that are not.
+
+(declare-function magit-toplevel "magit-git" (&optional directory))
+
+(defun zetta-agent-diff--confirm-commit (&rest _)
+  "Ask before committing agents' hunks that nobody marked reviewed.
+Return non-nil to go on.  Nothing is asked when no agent edited the
+repository, or `agent-diff-track-mode' is off."
+  (let* ((root (ignore-errors (magit-toplevel)))
+         (counts (and root (fboundp 'agent-diff-unreviewed-staged)
+                      (ignore-errors (agent-diff-unreviewed-staged root)))))
+    (or (null counts) (zerop (car counts))
+        (y-or-n-p (format "%d staged hunk%s of agents' (%d line%s) not marked reviewed; commit? "
+                          (car counts) (if (= (car counts) 1) "" "s")
+                          (cdr counts) (if (= (cdr counts) 1) "" "s"))))))
+
+(with-eval-after-load 'magit-commit
+  (advice-add 'magit-commit-create :before-while #'zetta-agent-diff--confirm-commit)
+  (advice-add 'magit-commit-amend :before-while #'zetta-agent-diff--confirm-commit))
 
 ;; The tab bar draws on redisplay: ask for one when the totals change.
 (add-hook 'agent-diff-totals-changed-hook (lambda () (force-mode-line-update t)))

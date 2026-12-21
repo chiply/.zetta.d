@@ -2074,6 +2074,38 @@ totals come from `agent-diff-track-mode' (modules/tools/agent-diff.el)."
                                  (funcall open e)))
                          agents)))))))
 
+(defun zetta-tab-bar-svg--agent-review ()
+  "Lines agents changed that nobody marked reviewed, in every repository.
+Hidden when there are none.  Counted against HEAD in the files the
+agents edited; r and R mark hunks reviewed in the diff.  Click: the
+diff of the repository with the most; the menu lists each one.  The
+counts come from `agent-diff-track-mode' (modules/tools/agent-diff.el)."
+  (when (fboundp 'agent-diff-unreviewed)
+    (let ((repos (agent-diff-unreviewed)))
+      (when repos
+        (let* ((lines (apply #'+ (mapcar (lambda (r) (plist-get r :lines)) repos)))
+               (name (lambda (r) (abbreviate-file-name (directory-file-name (plist-get r :root)))))
+               (open (lambda (r) (lambda () (interactive) (agent-diff (plist-get r :root)))))
+               (icon (and (featurep 'nerd-icons)
+                          (zetta-line--glyph
+                           (ignore-errors (nerd-icons-mdicon "nf-md-eye_outline"))))))
+          (zetta-svg-seg
+           (concat (and icon (concat icon " ")) (format "%d unreviewed" lines))
+           'tb-agent-review
+           :help (mapconcat (lambda (r)
+                              (format "%s: %d line%s in %d hunk%s of %d file%s not reviewed"
+                                      (funcall name r)
+                                      (plist-get r :lines) (if (= (plist-get r :lines) 1) "" "s")
+                                      (plist-get r :hunks) (if (= (plist-get r :hunks) 1) "" "s")
+                                      (plist-get r :files) (if (= (plist-get r :files) 1) "" "s")))
+                            repos "\n")
+           :action-help "the diff with the most to review"
+           :action (funcall open (car repos))
+           :menu (mapcar (lambda (r)
+                           (cons (format "%s  %d" (funcall name r) (plist-get r :lines))
+                                 (funcall open r)))
+                         repos)))))))
+
 (defun zetta-tab-bar-svg--clock ()
   "Clickable clock (clock glyph + time): world clock; calendar menu."
   (let* ((txt (zetta-tab-bar-clock))

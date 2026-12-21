@@ -12,6 +12,14 @@
 ;; directory you are in (`tmuxel-terminal').
 ;; , O is the text of this terminal in an editable Org buffer, at the same
 ;; place, and from there back to the terminal (`tmuxel-to-org').
+;; An agent's follows the agent as it writes, and C-c C-c below its last
+;; line sends what you write there.  , T v shows it at a level of detail
+;; (everything, no-tools, conversation), , T S keeps it in a file under
+;; `tmuxel-org-keep-directory' (the kb's notes/agents/ where there is a
+;; kb, else ~/org/agents/) that Org Remark can mark up, and , T e exports
+;; it at a level with the highlights.  A highlight in a kept chat becomes
+;; a note in `tmuxel-org-notes-directory' (the kb's notes/from-agents/,
+;; else ~/org/agent-notes/), linked both ways.
 ;; , T is the prefix (`tmuxel-command-map'):
 ;;   , T w  tree (like PREFIX w)    , T s  sessions    , T p  panes
 ;;   , T a  act on a target         , T r/R rename window/session
@@ -23,6 +31,7 @@
 ;;   , T P  yank a tmux paste buffer, T Y  copy region to tmux
 ;;   , T i  tmuxinator project: open its session, starting it if need be
 ;;          (tmux's own PREFIX P, with the project's file as preview)
+;;   , T d  tidy the dictated prompt below the line (gptel; see below)
 ;;   , T n  jump to the agent that wants you (blocked, then done)
 ;;   , T N  one-line note on this agent, such as whom you wait for (i in
 ;;          the sidebar; empty takes it away)
@@ -295,6 +304,188 @@ few steps, the tree barely there."
   "The icon of tmuxel candidate CAND and a space, for completion UIs."
   (concat (or (tmuxel-candidate-icon cand) " ") " "))
 
+;;; The sidebar's masthead: a robot with your agents' mood on its face
+
+;; The usual header line is breadcrumbs, a project and a path: things a
+;; sidebar of every tmux session does not have.  In their place, one icon,
+;; centred and two rows high like the tab bar's masthead, drawn by the same
+;; engine at the same size as the header lines beside it, so the windows'
+;; first lines stay level.  The robot's face is the state of the agent
+;; most in need of you, and its ink a step on the prominence ladder.
+
+(defvar zetta-tmuxel-masthead-moods
+  '(("blocked" "nf-md-robot_confused" brushup-fg-1 "waiting for you")
+    ("done" "nf-md-robot_happy" brushup-fg-2 "finished, not yet looked at")
+    ("working" "nf-md-robot" brushup-fg-3 "working")
+    ("idle" "nf-md-robot_outline" brushup-fg-5 "idle"))
+  "The masthead's faces, most pressing first: (STATE ICON INK WORDS).
+The first STATE any agent is in picks the ICON (a Material Design
+nerd-icons name) and INK (a brushup variable); WORDS describe it in the
+tooltip.")
+
+(defun zetta-tmuxel--masthead-mood ()
+  "Return the entry of `zetta-tmuxel-masthead-moods' for the agents now.
+With no agents, the last."
+  (let ((states (and (fboundp 'tmuxel-sidebar-agent-states)
+                     (tmuxel-sidebar-agent-states))))
+    (or (seq-find (lambda (m) (assoc (car m) states)) zetta-tmuxel-masthead-moods)
+        (car (last zetta-tmuxel-masthead-moods)))))
+
+(defun zetta-tmuxel--masthead-icon ()
+  "The glyph of the masthead's robot."
+  (and (featurep 'nerd-icons)
+       (ignore-errors
+         (substring-no-properties (nerd-icons-mdicon (nth 1 (zetta-tmuxel--masthead-mood)))))))
+
+(defun zetta-tmuxel--masthead-help ()
+  "The masthead's tooltip: how many agents are in each state."
+  (let ((states (and (fboundp 'tmuxel-sidebar-agent-states)
+                     (tmuxel-sidebar-agent-states))))
+    (if (null states)
+        "No agents"
+      (mapconcat (pcase-lambda (`(,state ,_ ,_ ,words))
+                   (when-let* ((n (alist-get state states nil nil #'equal)))
+                     (format "%d %s" n words)))
+                 zetta-tmuxel-masthead-moods "\n"))))
+
+(defvar zetta-header-line-svg-font-size)
+(defvar zetta-header-line-svg-line-pad)
+(defvar zetta-header-line-svg-background)
+(defvar zetta-header-line-svg-pad-y)
+(defvar zetta-header-line-svg-margin-y)
+(defvar zetta-tab-bar-svg-icon-scale)
+(declare-function svg-line--window-width "svg-line")
+(declare-function svg-line--text-scale "svg-line")
+(declare-function svg-line--render-zetta-tmuxel-masthead "svg-line")
+
+(with-eval-after-load 'header-line-svg
+  (svg-line-define 'zetta-tmuxel-masthead
+    :target 'header-line
+    :layout 'lines
+    :width 'window
+    ;; Two empty rows: the height of the breadcrumbs, and nothing in it
+    ;; but the icon.
+    :content (lambda () (list (cons nil nil) (cons nil nil)))
+    :font (lambda () (zetta-svg-line-font-for :header-line))
+    :font-size (lambda () zetta-header-line-svg-font-size)
+    :line-pad (lambda () zetta-header-line-svg-line-pad)
+    :background (lambda () zetta-header-line-svg-background)
+    :pad-y (lambda () zetta-header-line-svg-pad-y)
+    :margin-y (lambda () zetta-header-line-svg-margin-y)
+    ;; The icon is centred in the width it reserves: reserve all of it.
+    ;; The engine scales the number by the text scale, so undo that here.
+    :icon-width (lambda () (round (/ (svg-line--window-width) (svg-line--text-scale))))
+    :icon #'zetta-tmuxel--masthead-icon
+    :icon-color (lambda () (symbol-value (nth 2 (zetta-tmuxel--masthead-mood))))
+    :icon-scale (lambda () (or (bound-and-true-p zetta-tab-bar-svg-icon-scale) 1.9))
+    :foreground (lambda () (or (bound-and-true-p brushup-fg-3) "#cccccc"))))
+
+(defun zetta-tmuxel--masthead-refresh (_snap)
+  "Redraw the sidebar's masthead, its agents having changed perhaps.
+After the sidebar's own reconcile, which takes in the new snapshot."
+  (when-let* ((sidebar (get-buffer "*tmuxel-sidebar*")))
+    (with-current-buffer sidebar (force-mode-line-update))))
+
+(defun zetta-tmuxel-masthead-setup ()
+  "Give this sidebar the robot masthead for its header line."
+  (when (fboundp 'svg-line--render-zetta-tmuxel-masthead)
+    (setq-local header-line-format
+                '((:eval (propertize (svg-line--render-zetta-tmuxel-masthead)
+                                     'help-echo (zetta-tmuxel--masthead-help)))))))
+
+;;; Agents in gptel's words: turn summaries and tidied prompts
+;;
+;; When an agent's turn ends, Haiku writes one line on what it did:
+;; tmuxel shows it under the agent in the sidebar and puts it at the
+;; end of the turn in the agent's Org buffer (`tmuxel-summary-function').
+;; , T d tidies the prompt you dictated, below the line of an agent's
+;; Org buffer, through `gptel-rewrite': the tidied text shows over yours
+;; until you accept it (C-c C-a), diff it (C-c C-d) or reject it
+;; (C-c C-k); C-c C-c will not send while it waits.
+
+(defcustom zetta-tmuxel-summary-backend "Claude"
+  "The gptel backend, by name, that writes the summaries of agents' turns."
+  :type 'string :group 'zetta)
+
+(defcustom zetta-tmuxel-summary-model 'claude-haiku-4-5-20251001
+  "The model that writes the summaries of agents' turns: a cheap one."
+  :type 'symbol :group 'zetta)
+
+(defvar zetta-tmuxel--summary-system
+  "You summarize one turn of a coding agent's work for its user, who runs \
+several agents and glances at a sidebar to tell them apart.  Reply with one \
+line of at most 12 words saying what the turn did or found, past tense, no \
+subject (\"Moved the lint check into a hook; 3 files\").  Name files or \
+features, not tools.  No quotes, no Markdown, no full stop."
+  "What the summary model is told.")
+
+(declare-function gptel-request "gptel")
+(declare-function gptel--suffix-rewrite "gptel-rewrite")
+(defvar gptel--known-backends)
+(defvar gptel--rewrite-directive)
+;; Special, so the let below binds gptel's own settings even when this
+;; file is compiled before gptel is loaded.
+(defvar gptel-backend)
+(defvar gptel-model)
+(defvar gptel-use-tools)
+(defvar gptel-use-context)
+(defvar gptel-stream)
+(defvar gptel-include-reasoning)
+(defvar tmuxel-org--prompt-start)
+
+(defun zetta-tmuxel-summarize (turn callback)
+  "Have `zetta-tmuxel-summary-model' summarize TURN; give CALLBACK the line.
+A failed request gives it nil, and says nothing: the sidebar goes on
+without a summary."
+  (condition-case nil
+      (progn
+        (require 'gptel)
+        (let ((backend (alist-get zetta-tmuxel-summary-backend gptel--known-backends
+                                  nil nil #'equal)))
+          (when backend
+            (with-current-buffer (get-buffer-create " *zetta-tmuxel-summary*")
+              (let ((gptel-backend backend)
+                    (gptel-model zetta-tmuxel-summary-model)
+                    (gptel-use-tools nil)
+                    (gptel-use-context nil)
+                    (gptel-stream nil)
+                    (gptel-include-reasoning nil))
+                (gptel-request turn
+                  :system zetta-tmuxel--summary-system
+                  :callback (lambda (response _info)
+                              (funcall callback (and (stringp response) response)))))))))
+    (error (funcall callback nil))))
+
+(defvar zetta-tmuxel--tidy-directive
+  "You tidy a prompt that a developer dictated by voice to a coding agent.  \
+Fix what speech recognition got wrong, and remove filler, false starts and \
+repetition.  Keep every request, question, constraint, name, path, number \
+and example, the developer's first person and their way of putting things; \
+keep the order unless it is muddled.  Add nothing, answer nothing.  Plain \
+text with paragraphs; no line may start with an asterisk.  Reply with the \
+tidied prompt only."
+  "What `zetta-tmuxel-tidy-prompt' tells the model.")
+
+(defun zetta-tmuxel-tidy-prompt ()
+  "Tidy the prompt below the line of this agent's Org buffer, with gptel.
+The tidied text shows over yours until you accept, diff or reject it, as
+in `gptel-rewrite'; it uses gptel's backend and model."
+  (interactive)
+  (unless (bound-and-true-p tmuxel-org--prompt-start)
+    (user-error "Not in an agent's Org buffer"))
+  (let ((beg (save-excursion (goto-char tmuxel-org--prompt-start)
+                             (skip-chars-forward " \t\n") (point)))
+        (end (save-excursion (goto-char (point-max))
+                             (skip-chars-backward " \t\n") (point))))
+    (when (>= beg end) (user-error "Nothing to tidy: write it below the line first"))
+    (require 'gptel-rewrite)
+    (goto-char end)
+    (push-mark beg t t)
+    (let ((gptel--rewrite-directive zetta-tmuxel--tidy-directive))
+      (gptel--suffix-rewrite "Tidy this dictated prompt."))
+    (deactivate-mark)
+    (message "Tidying… then C-c C-a accepts, C-c C-d diffs, C-c C-k rejects")))
+
 ;;; tmuxinator projects
 
 (declare-function consult--read "consult")
@@ -425,6 +616,18 @@ so, and the preview is the project's file; nothing starts before RET."
     (require 'tmuxel-consult)
     (add-to-list 'consult-buffer-sources 'tmuxel-consult-source 'append))
   :custom
+  ;; Kept agent chats go to the kb, but only on a machine that has one:
+  ;; a work machine keeps them out of it.
+  ;; A highlight in a kept chat becomes a note of its own (the passage,
+  ;; and a link to its turn): in the kb where there is one, else locally.
+  (tmuxel-org-notes-directory (if (file-directory-p zetta-kb-dir)
+                                  (zetta-kb-file "notes/from-agents/")
+                                "~/org/agent-notes/"))
+  ;; One line on each agent turn, by Haiku (above).
+  (tmuxel-summary-function #'zetta-tmuxel-summarize)
+  (tmuxel-org-keep-directory (if (file-directory-p zetta-kb-dir)
+                                 (zetta-kb-file "notes/agents/")
+                               "~/org/agents/"))
   ;; Where , RET opens a shell.
   (tmuxel-terminal-session "0")
   ;; The tmux tree is a low-level map of what runs; open it when wanted.
@@ -460,6 +663,9 @@ so, and the preview is the project's file; nothing starts before RET."
   :config
   (tmuxel-mode 1)
   (keymap-set tmuxel-command-map "i" #'zetta-tmuxinator)
+  (keymap-set tmuxel-command-map "d" #'zetta-tmuxel-tidy-prompt)
+  (with-eval-after-load 'org-remark
+    (advice-add 'org-remark-highlight-mark :after #'tmuxel-org-note-on-highlight))
   (add-hook 'tmuxel-icon-functions #'zetta-tmuxel-icon)
   (with-eval-after-load 'tmuxel-sidebar
     (if (fboundp 'zetta-when-graphic-frame)
@@ -472,6 +678,8 @@ so, and the preview is the project's file; nothing starts before RET."
   ;; survives closing it.
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-margin-setup)
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-line-number-font)
+  (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-masthead-setup)
+  (add-hook 'tmuxel-reconcile-functions #'zetta-tmuxel--masthead-refresh 90)
   ;; No line highlight: hl-line underlines (modules/ui/hl-line.el), which
   ;; on a row of three lines drew three rules; they also stayed when you
   ;; went to a terminal, which has no highlight of its own to replace them.

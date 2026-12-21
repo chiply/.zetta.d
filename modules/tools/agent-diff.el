@@ -44,6 +44,11 @@
 ;; the diff in a sidebar beside it), and the tab bar sums the turn
 ;; (`zetta-tab-bar-svg--agent-diff' in line-utils.el).  Neutral faces:
 ;; chrome encodes prominence, not red and green.
+;; Review: marks are kept, the tab bar counts what agents changed that
+;; is not marked, and Magit asks before committing it (see "Review").
+;; Errors: each file's heading counts its errors and warnings, from
+;; lsp-mode, flycheck or flymake (see "Errors in the files agents
+;; changed" below).
 
 (use-package agent-diff
   :ensure nil
@@ -515,6 +520,98 @@ For `tmuxel-sidebar-companion-function'."
     (evil-define-key* '(normal motion) tmuxel-sidebar-mode-map
       "=" #'zetta-agent-diff-sidebar-open
       (kbd "C-<return>") #'zetta-tmuxel-open-with-diff)))
+
+;;; Errors in the files agents changed
+;;
+;; A file's heading counts its errors and warnings, as Emacs knows them:
+;; lsp-mode's, which cover any file its servers reported on, opened or
+;; not; otherwise flycheck's or flymake's in a buffer visiting it.  A
+;; file nothing checks says nothing.  The heading is drawn again, with
+;; no git, a moment after the counts change.
+
+(declare-function lsp-diagnostics-stats-for "lsp-mode" (path))
+(declare-function flymake-diagnostics "flymake" (&optional beg end))
+(declare-function flymake-diagnostic-type "flymake" (diag))
+(declare-function flymake--severity "flymake" (type))
+(declare-function flycheck-error-level "flycheck" (err))
+(defvar flycheck-current-errors)
+(defvar flycheck-mode)
+(defvar flymake-mode)
+
+(defun zetta-agent-diff--diagnostic-counts (file)
+  "Return (ERRORS WARNINGS) for FILE, or nil when nothing checks it."
+  (let ((buffer (find-buffer-visiting file)))
+    (or (when-let* (((fboundp 'lsp-diagnostics-stats-for))
+                    (stats (lsp-diagnostics-stats-for file)))
+          (list (aref stats 1) (aref stats 2)))
+        (when (and buffer (with-current-buffer buffer (bound-and-true-p flycheck-mode)))
+          (let ((errors (buffer-local-value 'flycheck-current-errors buffer)))
+            (list (seq-count (lambda (e) (eq (flycheck-error-level e) 'error)) errors)
+                  (seq-count (lambda (e) (eq (flycheck-error-level e) 'warning)) errors))))
+        (when (and buffer (with-current-buffer buffer (bound-and-true-p flymake-mode)))
+          (let ((levels (with-current-buffer buffer
+                          (mapcar (lambda (d) (flymake--severity (flymake-diagnostic-type d)))
+                                  (flymake-diagnostics))))
+                (error-level (flymake--severity :error))
+                (warning-level (flymake--severity :warning)))
+            (list (seq-count (lambda (l) (>= l error-level)) levels)
+                  (seq-count (lambda (l) (and (>= l warning-level) (< l error-level))) levels)))))))
+
+(defun zetta-agent-diff-diagnostics (file)
+  "Say how many errors and warnings FILE has: \"2 errors · 1 warning\"."
+  (pcase (zetta-agent-diff--diagnostic-counts file)
+    (`(,errors ,warnings)
+     (let ((say (lambda (n word) (and (> n 0) (format "%d %s%s" n word (if (= n 1) "" "s"))))))
+       (string-join (delq nil (list (funcall say errors "error")
+                                    (funcall say warnings "warning")))
+                    " · ")))))
+
+(defvar zetta-agent-diff--redraw-timer nil
+  "The pending redraw after the diagnostics changed, if any.")
+
+(defun zetta-agent-diff--diagnostics-changed (&rest _)
+  "Redraw the diff buffers on screen a moment after the counts change.
+Once for a burst: a language server reports file after file."
+  (unless (timerp zetta-agent-diff--redraw-timer)
+    (setq zetta-agent-diff--redraw-timer
+          (run-with-idle-timer 0.5 nil
+                               (lambda ()
+                                 (setq zetta-agent-diff--redraw-timer nil)
+                                 (when (fboundp 'agent-diff-redraw)
+                                   (agent-diff-redraw)))))))
+
+(with-eval-after-load 'agent-diff
+  (add-hook 'agent-diff-file-notes-functions #'zetta-agent-diff-diagnostics))
+(with-eval-after-load 'lsp-mode
+  (add-hook 'lsp-diagnostics-updated-hook #'zetta-agent-diff--diagnostics-changed))
+(with-eval-after-load 'flycheck
+  (add-hook 'flycheck-after-syntax-check-hook #'zetta-agent-diff--diagnostics-changed))
+
+;;; Review: what agents changed that nobody reviewed
+;;
+;; r and R in the diff mark hunks reviewed; the marks are kept (in
+;; agent-diff's state directory) until the hunk changes or is committed.
+;; The tab bar counts the lines agents changed that are not marked
+;; (`zetta-tab-bar-svg--agent-review' in line-utils.el), and Magit asks
+;; before it commits staged hunks of theirs that are not.
+
+(declare-function magit-toplevel "magit-git" (&optional directory))
+
+(defun zetta-agent-diff--confirm-commit (&rest _)
+  "Ask before committing agents' hunks that nobody marked reviewed.
+Return non-nil to go on.  Nothing is asked when no agent edited the
+repository, or `agent-diff-track-mode' is off."
+  (let* ((root (ignore-errors (magit-toplevel)))
+         (counts (and root (fboundp 'agent-diff-unreviewed-staged)
+                      (ignore-errors (agent-diff-unreviewed-staged root)))))
+    (or (null counts) (zerop (car counts))
+        (y-or-n-p (format "%d staged hunk%s of agents' (%d line%s) not marked reviewed; commit? "
+                          (car counts) (if (= (car counts) 1) "" "s")
+                          (cdr counts) (if (= (cdr counts) 1) "" "s"))))))
+
+(with-eval-after-load 'magit-commit
+  (advice-add 'magit-commit-create :before-while #'zetta-agent-diff--confirm-commit)
+  (advice-add 'magit-commit-amend :before-while #'zetta-agent-diff--confirm-commit))
 
 ;; The tab bar draws on redisplay: ask for one when the totals change.
 (add-hook 'agent-diff-totals-changed-hook (lambda () (force-mode-line-update t)))

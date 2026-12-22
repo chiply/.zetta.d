@@ -783,4 +783,23 @@ so, and the preview is the project's file; nothing starts before RET."
         agent-panel-diff-function
         (lambda (pane) (and (fboundp 'zetta-agent-diff--show-beside)
                             (zetta-agent-diff--show-beside pane)))))
+;;; Is a tmux window in front of you?  Asked by the notifiers
+
+;; ~/.tmux/scripts/pane-in-view asks this over emacsclient before
+;; notify-done or claude-notify.sh raise a banner: a window you are
+;; watching in a tmuxel buffer needs none.
+
+(defvar tmuxel--home)
+(defvar tmuxel--drift)
+
+(defun zetta-tmuxel-window-in-view-p (window-id)
+  "Return t if a tmuxel buffer showing tmux WINDOW-ID is on the focused frame."
+  (and (boundp 'tmuxel--home)
+       (fboundp 'zetta-notify-in-view-p)
+       (zetta-notify-in-view-p
+        (lambda (buffer)
+          (and (equal (cdr (buffer-local-value 'tmuxel--home buffer)) window-id)
+               (not (buffer-local-value 'tmuxel--drift buffer)))))
+       t))
+
 ;;; tmuxel.el ends here

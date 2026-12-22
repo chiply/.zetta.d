@@ -123,4 +123,57 @@ Returns MESSAGE, so the form reads usefully over `emacsclient --eval'."
          :severity (or severity 'normal))
   message)
 
+;;;; Is it in front of the user?
+
+(defun zetta-notify-focused-frame ()
+  "Return the frame that has the keyboard focus, or nil."
+  (seq-find (lambda (frame) (eq (frame-focus-state frame) t)) (frame-list)))
+
+(defun zetta-notify-in-view-p (predicate)
+  "Return non-nil if the focused frame shows a buffer PREDICATE accepts.
+No banner is needed for what is already in front of the user."
+  (when-let* ((frame (zetta-notify-focused-frame)))
+    (seq-some (lambda (window) (funcall predicate (window-buffer window)))
+              (window-list frame 'no-minibuffer))))
+
+;;;; Banners gathered into one
+
+(defcustom zetta-notify-gather-seconds 4
+  "Seconds `zetta-notify-gathered' waits for more banners of the same kind.
+Agents that talk to each other finish turns within seconds of each
+other; their banners come as one."
+  :type 'number
+  :group 'alert)
+
+(defvar zetta-notify--gathered nil
+  "Alist of KIND to (TIMER . ITEMS), ITEMS being (TITLE . MESSAGE), latest first.")
+
+(defun zetta-notify-gathered (kind message title)
+  "Raise MESSAGE titled TITLE, merged with others of KIND in a short while.
+A single one shows as it is.  Several within
+`zetta-notify-gather-seconds' show as one banner titled \"KIND · N\",
+a line for each.  Returns MESSAGE, as `zetta-notify' does."
+  (let ((entry (assoc kind zetta-notify--gathered)))
+    (if entry
+        (push (cons title message) (cddr entry))
+      (push (cons kind (cons (run-at-time zetta-notify-gather-seconds nil
+                                          #'zetta-notify--release kind)
+                             (list (cons title message))))
+            zetta-notify--gathered)))
+  message)
+
+(defun zetta-notify--release (kind)
+  "Raise the banners gathered under KIND."
+  (when-let* ((entry (assoc kind zetta-notify--gathered)))
+    (setq zetta-notify--gathered (delq entry zetta-notify--gathered))
+    (let ((items (reverse (cddr entry))))
+      (if (null (cdr items))
+          (zetta-notify (cdar items) (caar items))
+        (zetta-notify
+         (mapconcat (lambda (item)
+                      (format "%s: %s" (car item)
+                              (truncate-string-to-width (cdr item) 70 nil nil "…")))
+                    items "\n")
+         (format "%s · %d" kind (length items)))))))
+
 ;;; alert.el ends here

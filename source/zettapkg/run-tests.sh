@@ -18,9 +18,14 @@ TIMEOUT=${TIMEOUT:-120}
 export ORG_QUEUE_TESTS=1
 pkgs=(source/zettapkg/org-queue source/zettapkg/org-gantt source/zettapkg/org-routine
       source/zettapkg/org-decorate source/zettapkg/org-chain source/zettapkg/org-knowledge
-      source/zettapkg/agent-diff)
+      source/zettapkg/agent-diff source/zettapkg/agent-panel)
 loadpath=()
 for p in "${pkgs[@]}"; do [ -d "$p" ] && loadpath+=(-L "$p"); done
+# agent-panel draws with vui and reads tmuxel: from the elpaca builds,
+# with what tmuxel requires.  Without them its suite is skipped.
+for dep in vui tmuxel consult ghostel org-remark vterm; do
+  [ -d "elpaca/builds/$dep" ] && loadpath+=(-L "elpaca/builds/$dep")
+done
 
 status=0
 if [ $# -gt 0 ]; then
@@ -31,6 +36,13 @@ else
 fi
 for suite in "${suites[@]}"; do
   [ -f "$suite" ] || continue
+  case $suite in
+    */agent-panel/*)
+      if [ ! -d elpaca/builds/vui ] || [ ! -d elpaca/builds/tmuxel ]; then
+        printf '%-30s skipped (no vui or tmuxel build)\n' "$(basename "$suite" .el)"
+        continue
+      fi ;;
+  esac
   name=$(basename "$suite" .el)
   log=$(mktemp -t "$name.XXXX")
   timeout -s KILL "$TIMEOUT" emacs -Q --batch "${loadpath[@]}" -l "$suite" \

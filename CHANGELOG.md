@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.16](https://github.com/chiply/.zetta.d/compare/v0.2.15...v0.2.16) (2026-12-22)
+
+
+### Features
+
+* agent panel, quieter notifications, agent diffs across repositories ([#169](https://github.com/chiply/.zetta.d/issues/169)) ([ab799e0](https://github.com/chiply/.zetta.d/commit/ab799e0074b0d51c3bee40a1ec08c790e3ddd752))
+* **agent-diff:** an agent's repositories together, in a fixed order ([ab799e0](https://github.com/chiply/.zetta.d/commit/ab799e0074b0d51c3bee40a1ec08c790e3ddd752))
+* **agent-panel:** one coding agent in a panel, drawn with vui ([ab799e0](https://github.com/chiply/.zetta.d/commit/ab799e0074b0d51c3bee40a1ec08c790e3ddd752))
+* **notify:** gathered banners, in-view checks, one banner per landing ([ab799e0](https://github.com/chiply/.zetta.d/commit/ab799e0074b0d51c3bee40a1ec08c790e3ddd752))
+
 ## [0.2.15](https://github.com/chiply/.zetta.d/compare/v0.2.14...v0.2.15) (2026-12-21)
 
 

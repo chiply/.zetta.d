@@ -288,7 +288,11 @@ request failed, which is worth hearing about however long it took."
         (zetta-notify (format "Request failed in %s" (buffer-name))
                       "gptel" 'high))
        ((and started
-             (>= (- (float-time) started) zetta-gptel-notify-min-seconds))
+             (>= (- (float-time) started) zetta-gptel-notify-min-seconds)
+             ;; Watching the reply arrive: no banner for it.
+             (not (and (fboundp 'zetta-notify-in-view-p)
+                       (let ((buffer (current-buffer)))
+                         (zetta-notify-in-view-p (lambda (b) (eq b buffer)))))))
         (zetta-notify (format "%s — %.0fs, %d chars"
                               (buffer-name) (- (float-time) started)
                               (- end beg))

@@ -697,6 +697,71 @@
         (agent-diff-track-mode -1)
         (delete-directory agent-diff-log-directory t)))))
 
+;; An agent that changes two repositories: they keep their order, the
+;; one its session began in first, whichever it changed last.
+(ert-deftest agent-diff-test-two-repositories ()
+  (skip-unless (executable-find "fswatch"))
+  (agent-diff-test--with-repo
+    (let* ((other (file-name-as-directory (make-temp-file "agent-diff-other" t)))
+           (now (truncate (float-time)))
+           (root (agent-diff-root dir))
+           other-root)
+      (unwind-protect
+          (progn
+            (let ((default-directory other))
+              (agent-diff-test--git "init" "-q" "-b" "main")
+              (agent-diff-test--write "x.txt" "x1\nx2\n")
+              (agent-diff-test--git "add" "-A")
+              (agent-diff-test--git "commit" "-q" "-m" "init")
+              (setq other-root (agent-diff-root other)))
+            ;; Began in the first repository, then edited both, the other last.
+            (agent-diff-test--log root :event "session" :session "s1" :agent "alpha" :pane "%9"
+                                  :at (- now 60) :tree (agent-diff-test--snapshot))
+            (agent-diff-test--log root :event "turn" :session "s1" :pane "%9"
+                                  :at (- now 40) :tree (agent-diff-test--snapshot))
+            (agent-diff-test--replace-line "a.txt" "a3" "a3 changed")
+            (agent-diff-test--log root :event "edit" :session "s1" :pane "%9"
+                                  :at (- now 30) :path "a.txt" :tool "Edit")
+            (let ((default-directory other))
+              (let ((tree (agent-diff-test--snapshot)))
+                (agent-diff-test--log other-root :event "session" :session "s1" :pane "%9"
+                                      :at (- now 20) :tree tree)
+                (agent-diff-test--log other-root :event "turn" :session "s1" :pane "%9"
+                                      :at (- now 40) :tree tree))
+              (agent-diff-test--write "x.txt" "x1\nx2 changed\n")
+              (agent-diff-test--log other-root :event "edit" :session "s1" :pane "%9"
+                                    :at now :path "x.txt" :tool "Edit"))
+            (agent-diff-track-mode 1)
+            (should (agent-diff-test--wait
+                     (lambda () (= (length (agent-diff-pane-repositories "%9")) 2))))
+            (should (equal (mapcar (lambda (e) (plist-get e :root))
+                                   (agent-diff-pane-repositories "%9"))
+                           (list root other-root)))
+            (should (equal (plist-get (agent-diff-pane-totals "%9") :root) root))
+            (should (equal (plist-get (cadr (agent-diff-pane-repositories "%9")) :turn)
+                           '(1 1 1)))
+            ;; Its diff names both, and o goes to the other with it.
+            (let ((buffer (agent-diff-show-agent root "s1")))
+              (with-current-buffer buffer
+                (agent-diff-test--settle buffer)
+                (should (equal (mapcar (lambda (r) (list (plist-get r :name) (plist-get r :shown)))
+                                       (agent-diff-header-repositories))
+                               (list (list (file-name-nondirectory (directory-file-name root)) t)
+                                     (list (file-name-nondirectory (directory-file-name other-root))
+                                           nil))))
+                (should (string-search "(o)" (agent-diff--header)))
+                (agent-diff-other-repository))
+              (with-current-buffer (window-buffer)
+                (should (equal agent-diff--root other-root))
+                (should (equal agent-diff--pinned "s1"))
+                (agent-diff-other-repository))
+              (should (eq (window-buffer) buffer))))
+        (agent-diff-track-mode -1)
+        (dolist (b (buffer-list))
+          (when (equal (buffer-local-value 'agent-diff--root b) other-root)
+            (kill-buffer b)))
+        (delete-directory other t)))))
+
 (ert-deftest agent-diff-test-review-fixes ()
   (agent-diff-test--with-repo
     (let* ((agent-diff-fswatch-program nil)

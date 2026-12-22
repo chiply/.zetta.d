@@ -74,6 +74,13 @@
 ;; `agent-diff-pane-totals' and `agent-diff-agent-totals' give them, and
 ;; `agent-diff-totals-changed-hook' runs when they change.
 ;;
+;; An agent can change more than one repository: each has its own diff
+;; buffer, and its edit log its own baselines (the hook snapshots a
+;; repository before the agent's first change there in a turn).
+;; `agent-diff-pane-repositories' gives an agent's repositories, the one
+;; its session began in first; the header line names them when there is
+;; more than one, and \[agent-diff-other-repository] shows the next.
+;;
 ;; Files with more than `agent-diff-collapse-lines' changed lines, or
 ;; whose name matches `agent-diff-collapse-regexps', are folded to their
 ;; heading; TAB on the heading unfolds them.  The header line counts the
@@ -1388,7 +1395,15 @@ KIND is `files', `folded', `agent', `reviewed', `follow', `updated',
                           ('watch (propertize (cdr note) 'face 'warning))
                           ('error (propertize (cdr note) 'face 'error))
                           (_ (cdr note)))))
-              (agent-diff-header-notes) "")))
+              (agent-diff-header-notes) "")
+   (when-let* ((repos (agent-diff-header-repositories)))
+     (concat " · "
+             (mapconcat (lambda (r)
+                          (if (plist-get r :shown)
+                              (concat "[" (propertize (plist-get r :name) 'face 'bold) "]")
+                            (plist-get r :name)))
+                        repos " ")
+             " (o)"))))
 
 ;;;; Refreshing
 
@@ -1758,7 +1773,9 @@ The buffer holds the same state a diff buffer does: the agents read from
 the log, and its refresh process.")
 
 (defvar agent-diff--pane-totals (make-hash-table :test #'equal)
-  "A tmux pane id to the totals of the agent that worked in it last.")
+  "A tmux pane id to the totals of the agent that worked in it last.
+A list: one plist for each repository it changed, in the order of
+`agent-diff--repository-order'.")
 
 (defvar-local agent-diff--agent-totals nil
   "In a tracker buffer: the totals of its repository's agents.")
@@ -2002,6 +2019,7 @@ After the numstat lines, OUTPUT has the diff against HEAD."
                                 paths))))
           (push (list :sid sid :name (plist-get a :name) :pane (plist-get a :pane)
                       :root agent-diff--root :at (agent-diff--last-active a)
+                      :session-at (plist-get a :session-at)
                       :turn (and (plist-get a :turn-tree)
                                  (agent-diff--sum (gethash (concat "turn:" sid) rows)
                                                   (funcall paths-since (plist-get a :turn-at))))
@@ -2014,14 +2032,38 @@ After the numstat lines, OUTPUT has the diff against HEAD."
         (agent-diff--index-panes)
         (run-hooks 'agent-diff-totals-changed-hook)))))
 
+(defun agent-diff--repository-order (entries)
+  "Return ENTRIES, one agent's totals in some repositories, in a fixed order.
+The repository its session began in first, then by when it began working
+in each: no matter which it changed last, they keep their places."
+  (sort (copy-sequence entries)
+        (lambda (a b)
+          (let ((x (or (plist-get a :session-at) most-positive-fixnum))
+                (y (or (plist-get b :session-at) most-positive-fixnum)))
+            (if (/= x y) (< x y)
+              (string< (plist-get a :root) (plist-get b :root)))))))
+
+(defun agent-diff-agent-repositories (sid)
+  "Return the totals of agent SID in each repository it changed.
+A list of plists, as `agent-diff-agent-totals' describes, the
+repository its session began in first."
+  (agent-diff--repository-order
+   (seq-filter (lambda (e) (equal (plist-get e :sid) sid)) (agent-diff-agent-totals))))
+
 (defun agent-diff--index-panes ()
   "Rebuild `agent-diff--pane-totals' from every tracker."
   (clrhash agent-diff--pane-totals)
-  (dolist (entry (agent-diff-agent-totals))
-    (when-let* ((pane (plist-get entry :pane)))
-      ;; Newest first: a pane's newest agent wins.
-      (unless (gethash pane agent-diff--pane-totals)
-        (puthash pane entry agent-diff--pane-totals)))))
+  (let ((all (agent-diff-agent-totals)))
+    (dolist (entry all)
+      (when-let* ((pane (plist-get entry :pane)))
+        ;; Newest first: a pane's newest agent wins, with each repository
+        ;; it changed.
+        (unless (gethash pane agent-diff--pane-totals)
+          (let ((sid (plist-get entry :sid)))
+            (puthash pane
+                     (agent-diff--repository-order
+                      (seq-filter (lambda (e) (equal (plist-get e :sid) sid)) all))
+                     agent-diff--pane-totals)))))))
 
 (defun agent-diff-agent-totals ()
   "Return the totals of every agent tracked, the latest active first.
@@ -2038,15 +2080,22 @@ or the session began, in the files the agent edited since then."
 
 (defun agent-diff-pane-totals (pane)
   "Return the totals of the agent that worked last in tmux PANE, or nil.
-A plist, as `agent-diff-agent-totals' describes."
+A plist, as `agent-diff-agent-totals' describes: of the repository its
+session began in, when it changed more than one (see
+`agent-diff-pane-repositories')."
+  (car (gethash pane agent-diff--pane-totals)))
+
+(defun agent-diff-pane-repositories (pane)
+  "Return the totals of the agent that worked last in tmux PANE, by repository.
+A list of plists, as `agent-diff-agent-totals' describes, the
+repository its session began in first; nil when it changed nothing."
   (gethash pane agent-diff--pane-totals))
 
-(defun agent-diff-show-agent (root sid &optional baseline)
-  "Show the diff of ROOT with agent SID active, against BASELINE.
+(defun agent-diff-agent-buffer (root sid &optional baseline)
+  "Return the diff buffer of ROOT with agent SID active, against BASELINE.
 BASELINE is `head', `turn' or `session'; the turn when nil, or HEAD if
-the agent has no snapshot of it."
+the agent has no snapshot of it.  It is not shown."
   (let ((buffer (agent-diff-buffer root)))
-    (pop-to-buffer buffer)
     (with-current-buffer buffer
       (agent-diff--read-log)
       (setq agent-diff--pinned (and (agent-diff--agent sid) sid))
@@ -2056,6 +2105,50 @@ the agent has no snapshot of it."
               agent-diff--seen-lines nil))
       (agent-diff-refresh))
     buffer))
+
+(defun agent-diff-show-agent (root sid &optional baseline)
+  "Show the diff of ROOT with agent SID active, against BASELINE.
+As `agent-diff-agent-buffer', which see."
+  (let ((buffer (agent-diff-agent-buffer root sid baseline)))
+    (pop-to-buffer buffer)
+    buffer))
+
+(defun agent-diff--repositories ()
+  "Return the totals of this buffer's active agent in each repository it changed.
+Nil unless it changed more than one."
+  (when-let* ((sid (agent-diff--active))
+              (all (agent-diff-agent-repositories sid))
+              ((cdr all)))
+    all))
+
+(defun agent-diff-header-repositories ()
+  "Return the repositories of the active agent, for a header line.
+Nil unless it changed more than one.  Else a list of plists: :root,
+:name, :shown (non-nil for this buffer's), and :turn and :session, each
+\(ADDED REMOVED FILES) or nil."
+  (mapcar (lambda (e)
+            (list :root (plist-get e :root)
+                  :name (file-name-nondirectory (directory-file-name (plist-get e :root)))
+                  :shown (equal (plist-get e :root) agent-diff--root)
+                  :turn (plist-get e :turn)
+                  :session (plist-get e :session)))
+          (agent-diff--repositories)))
+
+(defun agent-diff-show-repository (root)
+  "Show the diff of ROOT in this window, as this one: same agent and baseline."
+  (let ((sid (agent-diff--active))
+        (baseline agent-diff--baseline))
+    (switch-to-buffer (agent-diff-agent-buffer root sid baseline) nil t)))
+
+(defun agent-diff-other-repository ()
+  "Show the next repository the active agent changed, in this window.
+An agent can change more than one; the header line lists them."
+  (interactive)
+  (let* ((roots (mapcar (lambda (e) (plist-get e :root)) (agent-diff--repositories)))
+         (next (cadr (member agent-diff--root roots))))
+    (if (null roots)
+        (message "The active agent changed no other repository")
+      (agent-diff-show-repository (or next (car roots))))))
 
 ;;;###autoload
 (define-minor-mode agent-diff-track-mode
@@ -2405,6 +2498,7 @@ Signal an error with git's message if it fails."
   "t" #'agent-diff-toggle-syntax
   "r" #'agent-diff-toggle-reviewed
   "R" #'agent-diff-toggle-reviewed-file
+  "o" #'agent-diff-other-repository
   "q" #'agent-diff-quit
   "RET" #'agent-diff-goto-source)
 

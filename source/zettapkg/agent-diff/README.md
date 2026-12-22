@@ -94,6 +94,7 @@ are `z1`, `z2` and `z3`.
 | `r` / `R`      | mark the hunk / the whole file reviewed, or not                |
 | `f`            | follow: after each refresh, go to the newest change            |
 | `t`            | syntax highlighting on or off in this buffer                   |
+| `o`            | the active agent's next repository, when it changed several    |
 | `gr` (or `g`)  | refresh now                                                    |
 | `q`            | bury the buffer                                                |
 
@@ -147,11 +148,28 @@ an agent shows as `claude` and the first characters of its session id.
   credited to that agent;
 - a command an agent leaves running in the background is compared as
   soon as it starts, so later changes are not credited to anyone;
-- a command is compared in the repository it started in, so changes it
-  makes to other repositories are not credited.
+- a command is compared in the repository it started in and in every
+  other repository the session has already changed. A command that
+  changes a repository the session has not touched yet is not credited.
 
 None of this affects the diff itself, which always shows every change.
 It affects only the labels, the turn and session totals, and `A`.
+
+### An agent in more than one repository
+
+A diff buffer shows one repository. An agent that changes several, say
+a pipelines repository and an infrastructure one, has a diff buffer for
+each, and each has that agent's own turn and session baselines:
+
+- The repository the session began in is snapshotted at each prompt, as
+  above. Any other is snapshotted just before the agent's first change
+  there in a turn, and that snapshot is dated when the turn began.
+- Its repositories always come in the same order: the one its session
+  began in first, then the others in the order it began working in them.
+  Which it changed last does not matter.
+- The diff's header line gets a row naming them, with each one's turn
+  counts. This buffer's is highlighted. Click another, or press `o`, to
+  show it in the same window with the same agent and baseline.
 
 ## Staging, committing and reverting
 
@@ -257,13 +275,16 @@ open. For each agent active in the last two days
 this session, in the files that agent edited.
 
 - **The tmuxel sidebar** (`, T b`) adds those counts to each agent's
-  row: `+41 −3 Σ +198 −9` means this turn, then the session (Σ). Press `=`
-  on an agent row to open that agent's diff on the turn baseline with
-  the agent picked. On an agent that has not edited yet, `=` opens the
-  diff of its pane's repository.
+  row: `+41 −3 Σ +198 −9` means this turn, then the session (Σ). For an
+  agent that changed several repositories they are summed, `in 2 repos`
+  follows, and the tooltip has each. Press `=` on an agent row to open
+  that agent's diff on the turn baseline with the agent picked, one
+  buffer for each of its repositories. On an agent that has not edited
+  yet, `=` opens the diff of its pane's repository.
 - **Terminal and diff together**: `C-RET` on a row opens its terminal,
-  as `RET` does, and its diff in a sidebar on the right. On another
-  agent, both are swapped in place. A diff starts two text sizes down;
+  as `RET` does, and its diff in a sidebar on the right. Several
+  repositories are stacked there, the one its session began in on top.
+  On another agent, both are swapped in place. A diff starts two text sizes down;
   after that it keeps the size you give it, until its buffer is killed.
   Rows have two bars at the left: the first marks the terminal on
   screen, the second the diff on screen. Both on one row: they belong
@@ -294,8 +315,11 @@ On a machine set up from `~/.files`, it is already done:
   - **SessionStart** and **UserPromptSubmit**: snapshots for the
     session and turn baselines. These run before the agent continues,
     taking 20–300 ms depending on the repository.
-  - **PreToolUse**, for Bash: the snapshot taken before a command, about
-    50 ms on a repository the size of `.zetta.d`.
+  - **PreToolUse**, for Bash: the snapshots taken before a command, one
+    per repository the session has changed, about 50 ms each on a
+    repository the size of `.zetta.d`. For Edit, Write, MultiEdit and
+    NotebookEdit: the snapshot of a repository the agent has not yet
+    changed this turn. Otherwise it checks and returns.
   - **PostToolUse**, for Edit, Write, MultiEdit, NotebookEdit and Bash:
     logs the edit. It runs in the background, so the agent does not wait
     for it.
@@ -366,8 +390,11 @@ flash), `agent-diff-reviewed`, `agent-diff-folded` and
 `agent-diff-note`.
 
 For other packages: `agent-diff-agent-totals` and
-`agent-diff-pane-totals` return the counts, `agent-diff-show-agent`
-opens an agent's diff, and `agent-diff-totals-changed-hook` runs when
+`agent-diff-pane-totals` return the counts (the latter for the
+repository the agent began in), `agent-diff-pane-repositories` and
+`agent-diff-agent-repositories` those of each repository it changed,
+`agent-diff-show-agent` opens an agent's diff, `agent-diff-agent-buffer`
+prepares one without showing it, and `agent-diff-totals-changed-hook` runs when
 the counts change. `agent-diff-file-notes-functions` are called with
 a file's absolute name and return a string for its heading, or nil;
 when what they would say changes, `agent-diff-redraw` draws the diff

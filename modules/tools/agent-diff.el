@@ -35,7 +35,7 @@
 ;;   s / S  stage hunk / file          u / U  unstage hunk / file
 ;;   x      revert hunk (asks)         c      commit what is staged (Magit)
 ;;   r / R  hunk / file reviewed       f      follow the newest change
-;;   t      syntax highlighting on/off
+;;   t      syntax highlighting on/off   o      the agent's next repository
 ;;   gr     refresh                    q      bury
 
 ;; Totals: `agent-diff-track-mode' counts what each agent changed this
@@ -94,6 +94,7 @@
       "t" #'agent-diff-toggle-syntax
       "r" #'agent-diff-toggle-reviewed
       "R" #'agent-diff-toggle-reviewed-file
+      "o" #'agent-diff-other-repository
       "q" #'agent-diff-quit)))
 
 ;;; The header line: a row for each baseline, then one of notes
@@ -182,15 +183,51 @@ of the buffer, have their times."
                          (or (and (not (string-empty-p wrong)) (face-foreground 'error nil t))
                              (bound-and-true-p brushup-fg-4) "#808080"))))))
 
+(declare-function agent-diff-header-repositories "agent-diff")
+(declare-function agent-diff-show-repository "agent-diff")
+
+(defun zetta-agent-diff--header-repositories-row (repos)
+  "Return the row naming the repositories of the active agent, REPOS.
+As `agent-diff-header-repositories' has them: this buffer's is a chip,
+and clicking another shows it here."
+  (let ((quiet (or (bound-and-true-p brushup-fg-5) "#808080"))
+        (chip (or (bound-and-true-p brushup-fg) "#202020"))
+        (buffer (current-buffer)))
+    (list
+     (apply #'svg-line-segs
+            (mapcar
+             (lambda (r)
+               (let* ((root (plist-get r :root))
+                      (counts (or (plist-get r :turn) (plist-get r :session)))
+                      (text (format " %s%s " (plist-get r :name)
+                                    (if (and counts (< 0 (+ (nth 0 counts) (nth 1 counts))))
+                                        (format " +%d −%d" (nth 0 counts) (nth 1 counts))
+                                      ""))))
+                 (apply #'svg-line-seg text
+                        :id (list 'repo root buffer)
+                        :help (format "%s (o: the next one)" root)
+                        :action (lambda ()
+                                  (interactive)
+                                  (with-current-buffer buffer
+                                    (agent-diff-show-repository root)))
+                        :action-help "show this repository's diff"
+                        (if (plist-get r :shown)
+                            (list :bg chip :color (zetta-readable-on chip) :weight "bold")
+                          (list :color quiet)))))
+             repos)))))
+
 (defun zetta-agent-diff--header-lines ()
   "Return the rows of a diff's header line: (LEFT . RIGHT) each.
-One for each baseline, then one for what holds whichever is shown."
-  (let* ((baselines (agent-diff-header-baselines))
+The repositories of the active agent when it changed more than one, one
+row for each baseline, then one for what holds whichever is shown."
+  (let* ((repos (agent-diff-header-repositories))
+         (baselines (agent-diff-header-baselines))
          (width (lambda (f) (apply #'max 1 (mapcar (lambda (b) (length (funcall f b))) baselines))))
          (widths (list (funcall width (lambda (b) (plist-get b :label)))
                        (funcall width (lambda (b) (format "+%d" (or (plist-get b :added) 0))))
                        (funcall width (lambda (b) (format "−%d" (or (plist-get b :removed) 0)))))))
-    (append (mapcar (lambda (b) (list (zetta-agent-diff--header-baseline b widths)))
+    (append (and repos (list (zetta-agent-diff--header-repositories-row repos)))
+            (mapcar (lambda (b) (list (zetta-agent-diff--header-baseline b widths)))
                     baselines)
             (list (zetta-agent-diff--header-notes-row (agent-diff-header-notes))))))
 
@@ -237,23 +274,43 @@ It has five rows where that has two, and a sidebar's width."
 (declare-function agent-diff-pane-totals "agent-diff")
 (declare-function evil-define-key* "evil-core")
 
+(declare-function agent-diff-pane-repositories "agent-diff")
+
+(defun zetta-agent-diff--add-counts (all key)
+  "Return the sum of the KEY counts of ALL, or nil when none has them."
+  (let ((counts (delq nil (mapcar (lambda (e) (plist-get e key)) all))))
+    (and counts (apply #'cl-mapcar #'+ counts))))
+
 (defun zetta-agent-diff--sidebar-totals (pane)
-  "The changes of the agent in tmuxel PANE: this turn, and the session's."
-  (when-let* ((totals (and (fboundp 'agent-diff-pane-totals)
-                           (agent-diff-pane-totals (tmuxel-pane-id pane)))))
+  "The changes of the agent in tmuxel PANE: this turn, and the session's.
+Summed over the repositories it changed; the tooltip has each."
+  (when-let* ((all (and (fboundp 'agent-diff-pane-repositories)
+                        (agent-diff-pane-repositories (tmuxel-pane-id pane)))))
     (let* ((some (lambda (counts)
                    ;; No lines either way is nothing to show.
                    (and counts (< 0 (+ (nth 0 counts) (nth 1 counts))) counts)))
-           (turn (funcall some (plist-get totals :turn)))
-           (session (funcall some (plist-get totals :session))))
+           (turn (funcall some (zetta-agent-diff--add-counts all :turn)))
+           (session (funcall some (zetta-agent-diff--add-counts all :session)))
+           (repo (lambda (e)
+                   (file-name-nondirectory (directory-file-name (plist-get e :root))))))
       (when (or turn session)
         (propertize
          (concat (if turn (format "+%d −%d" (nth 0 turn) (nth 1 turn)) "")
                  (if (and session (not (equal session turn)))
                      (format "%sΣ +%d −%d" (if turn " " "") (nth 0 session) (nth 1 session))
-                   ""))
+                   "")
+                 (if (cdr all) (format " in %d repos" (length all)) ""))
          'face 'tmuxel-sidebar-detail
-         'help-echo "Lines this agent changed this turn; Σ: this session")))))
+         'help-echo
+         (concat "Lines this agent changed this turn; Σ: this session"
+                 (and (cdr all)
+                      (mapconcat
+                       (lambda (e)
+                         (let ((t1 (plist-get e :turn)) (s1 (plist-get e :session)))
+                           (format "\n  %s: %s%s" (funcall repo e)
+                                   (if t1 (format "+%d −%d" (nth 0 t1) (nth 1 t1)) "—")
+                                   (if s1 (format ", Σ +%d −%d" (nth 0 s1) (nth 1 s1)) ""))))
+                       all ""))))))))
 
 ;; Agents that edited the same files lately are linked in the sidebar:
 ;; they may be about to clash.  From the hook's logs, one per repository.
@@ -337,15 +394,24 @@ For `tmuxel-sidebar-link-functions'."
                           panes)))
                (directory-files agent-diff-log-directory t "\\.jsonl\\'"))))))
 
+(declare-function agent-diff-agent-buffer "agent-diff")
+
 (defun zetta-agent-diff-sidebar-open ()
   "Open the diff of the agent on this sidebar row, against its turn.
-For an agent that has edited nothing, the diff of its pane's repository."
+One for each repository it changed, the one it began in on top.  For an
+agent that has edited nothing, the diff of its pane's repository."
   (interactive)
   (require 'agent-diff)
   (let* ((id (get-text-property (point) 'tmuxel-target))
          (totals (and id (agent-diff-pane-totals id))))
     (cond
-     (totals (agent-diff-show-agent (plist-get totals :root) (plist-get totals :sid) 'turn))
+     (totals
+      (let ((sid (plist-get totals :sid)))
+        (agent-diff-show-agent (plist-get totals :root) sid 'turn)
+        ;; The other repositories it changed, below it.
+        (dolist (e (cdr (agent-diff-pane-repositories id)))
+          (display-buffer (agent-diff-agent-buffer (plist-get e :root) sid 'turn)
+                          '(display-buffer-below-selected)))))
      ((and id (string-prefix-p "%" id))
       (let ((pane (seq-find (lambda (p) (equal (tmuxel-pane-id p) id))
                             (tmuxel-snapshot-panes tmuxel-sidebar--snap))))
@@ -427,11 +493,34 @@ subagent or background command, the pane of the agent it is under."
               (seq-find #'tmuxel-pane-active panes)
               (car panes)))))))
 
+(defun zetta-agent-diff--stack (buffers)
+  "Show BUFFERS below the first diff in the right side window, in order.
+Diffs left there from before, of other repositories, go."
+  (let ((slot 0)
+        ;; Not the caller's: that puts every diff in the first window.
+        (display-buffer-overriding-action '(nil . nil)))
+    (dolist (buffer buffers)
+      (display-buffer buffer
+                      `((display-buffer-reuse-window display-buffer-in-side-window)
+                        (side . right) (slot . ,(cl-incf slot))
+                        (window-width . 58)
+                        (window-parameters . ((no-delete-other-windows . t)))))))
+  (dolist (window (window-list nil 'no-minibuffer))
+    (let ((buffer (window-buffer window)))
+      (when (and (eq (window-parameter window 'window-side) 'right)
+                 (with-current-buffer buffer (derived-mode-p 'agent-diff-mode))
+                 (not (memq buffer buffers))
+                 ;; The first diff, which `zetta-agent-diff--show-beside' placed.
+                 (window-parameter window 'window-slot)
+                 (/= 0 (window-parameter window 'window-slot)))
+        (delete-window window)))))
+
 (defun zetta-agent-diff--show-beside (pane)
   "Show the diff that goes with tmux PANE in the diff sidebar.
 Its agent's, against its turn; for a pane whose agent has edited
-nothing, its repository's against HEAD.  A diff already open for PANE
-is shown as you left it."
+nothing, its repository's against HEAD.  An agent that changed more
+than one repository has a diff for each, stacked, the one it began in
+on top.  A diff already open for PANE is shown as you left it."
   (let* ((id (tmuxel-pane-id pane))
          (totals (agent-diff-pane-totals id))
          (sid (plist-get totals :sid))
@@ -453,7 +542,14 @@ is shown as you left it."
         (agent-diff-refresh)
         (display-buffer buffer))))
     (with-current-buffer buffer
-      (setq zetta-agent-diff--opened-for (cons id agent-diff--pinned)))))
+      (setq zetta-agent-diff--opened-for (cons id agent-diff--pinned)))
+    (zetta-agent-diff--stack
+     (mapcar (lambda (e)
+               (let ((other (agent-diff-buffer (plist-get e :root))))
+                 (if (with-current-buffer other (equal agent-diff--pinned sid))
+                     other
+                   (agent-diff-agent-buffer (plist-get e :root) sid 'turn))))
+             (and sid (cdr (agent-diff-pane-repositories id)))))))
 
 (defun zetta-tmuxel-open-with-diff ()
   "Open the sidebar row at point, and its diff in a sidebar on the right.

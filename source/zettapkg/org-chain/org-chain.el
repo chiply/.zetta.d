@@ -28,8 +28,8 @@
 ;;
 ;; No hook evaluates elisp in the daemon: the hook appends a plist line,
 ;; and Emacs reads the file.  No landing raises a prompt.  A question
-;; shows in the mode line and nothing more; a stop is a notification
-;; except inside a quiet window of the routine.
+;; shows in the mode line and nothing more, and so does a stop: the
+;; agent's own Stop hook (~/.claude/claude-notify.sh) gives the banner.
 
 ;;; Code:
 
@@ -42,9 +42,7 @@
 (require 'org-queue-harvest)
 (require 'org-queue-apply)
 
-(declare-function org-routine-in-window-p "org-routine" (kind &optional time))
 (declare-function org-routine-blocks "org-routine" (&optional time))
-(declare-function zetta-notify "alert" (message &optional title severity))
 (declare-function vterm-mode "vterm")
 (declare-function term-char-mode "term")
 (declare-function vterm-send-string "vterm" (string &optional paste-p))
@@ -287,11 +285,6 @@ a worktree, the mode a KICK_AT entry always uses."
       (prin1 (list :keys (seq-take keys 500)) (current-buffer))
       (insert "\n"))))
 
-(defun org-chain--quiet-p ()
-  "Return non-nil inside a quiet window of the routine."
-  (and (fboundp 'org-routine-in-window-p)
-       (ignore-errors (org-routine-in-window-p :quiet))))
-
 ;;;###autoload
 (defun org-chain-land ()
   "Apply the landings the hooks have logged since the last read."
@@ -310,11 +303,10 @@ a worktree, the mode a KICK_AT entry always uses."
                    (list (list :action 'body-line :task task
                                :text (format "Agent asks: %s" (plist-get landing :text))))))
          (format "landing: %s" (plist-get landing :event)))
-        (if (eq (plist-get landing :event) 'question)
-            (cl-incf org-chain--asks)
-          (unless (org-chain--quiet-p)
-            (when (fboundp 'zetta-notify)
-              (zetta-notify (format "%s landed" (plist-get task :title)) "Chain"))))))
+        ;; No banner for a stop: the agent's own Stop hook already gave
+        ;; one (~/.claude/claude-notify.sh), and two came for each turn.
+        (when (eq (plist-get landing :event) 'question)
+          (cl-incf org-chain--asks))))
     (setq org-chain--orphans (plist-get result :orphans))
     (org-chain--record-applied (plist-get result :applied))
     (org-chain--update-mode-line)

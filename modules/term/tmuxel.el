@@ -32,6 +32,8 @@
 ;;   , T i  tmuxinator project: open its session, starting it if need be
 ;;          (tmux's own PREFIX P, with the project's file as preview)
 ;;   , T d  tidy the dictated prompt below the line (gptel; see below)
+;;   , T I  one agent in a panel (I on its sidebar row): state, last turn,
+;;          note, changes, tasks, kept chats (source/zettapkg/agent-panel)
 ;;   , T n  jump to the agent that wants you (blocked, then done)
 ;;   , T N  one-line note on this agent, such as whom you wait for (i in
 ;;          the sidebar; empty takes it away)
@@ -755,4 +757,50 @@ so, and the preview is the project's file; nothing starts before RET."
       "q" #'quit-window))
   (with-eval-after-load 'project
     (add-to-list 'project-switch-commands '(tmuxel-project "tmux") t)))
+
+;;; One agent in a panel, drawn with vui
+
+(declare-function zetta-agent-diff--show-beside "agent-diff")
+(declare-function zetta-agent-diff-diagnostics "agent-diff")
+
+(use-package agent-panel
+  :ensure nil
+  :load-path "source/zettapkg/agent-panel"
+  :commands (agent-panel agent-panel-at-point)
+  :init
+  (with-eval-after-load 'tmuxel
+    (keymap-set tmuxel-command-map "I" #'agent-panel))
+  (with-eval-after-load 'tmuxel-sidebar
+    (keymap-set tmuxel-sidebar-mode-map "I" #'agent-panel-at-point)
+    (with-eval-after-load 'evil
+      (evil-define-key* '(normal motion) tmuxel-sidebar-mode-map
+        "I" #'agent-panel-at-point)))
+  :config
+  ;; agent-diff's own: errors and warnings per file, and the diff beside.
+  (setq agent-panel-file-notes-function
+        (lambda (file) (and (fboundp 'zetta-agent-diff-diagnostics)
+                            (zetta-agent-diff-diagnostics file)))
+        agent-panel-diff-function
+        (lambda (pane) (and (fboundp 'zetta-agent-diff--show-beside)
+                            (zetta-agent-diff--show-beside pane)))))
+
+;;; Is a tmux window in front of you?  Asked by the notifiers
+
+;; ~/.tmux/scripts/pane-in-view asks this over emacsclient before
+;; notify-done or claude-notify.sh raise a banner: a window you are
+;; watching in a tmuxel buffer needs none.
+
+(defvar tmuxel--home)
+(defvar tmuxel--drift)
+
+(defun zetta-tmuxel-window-in-view-p (window-id)
+  "Return t if a tmuxel buffer showing tmux WINDOW-ID is on the focused frame."
+  (and (boundp 'tmuxel--home)
+       (fboundp 'zetta-notify-in-view-p)
+       (zetta-notify-in-view-p
+        (lambda (buffer)
+          (and (equal (cdr (buffer-local-value 'tmuxel--home buffer)) window-id)
+               (not (buffer-local-value 'tmuxel--drift buffer)))))
+       t))
+
 ;;; tmuxel.el ends here

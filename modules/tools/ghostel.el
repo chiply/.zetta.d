@@ -775,6 +775,36 @@ as a way to check what the current theme actually produces."
   (add-to-list 'brushup-styles '(zetta-ghostel-apply-ansi-palette) t))
 (with-eval-after-load 'ghostel (zetta-ghostel-apply-ansi-palette))
 
+;;; Focus: only the terminal you are in
+;;
+;; When the frame gains focus, ghostel tells EVERY terminal so, hidden
+;; ones too (`ghostel--focus-change' walks `buffer-list', though its
+;; docstring says the selected frame).  tmux counts a focus-in as
+;; activity, and with `window-size latest' a window shown by several
+;; clients takes the size of the most recently active one.  So switching
+;; back to Emacs made each tmuxel terminal the latest in turn, and a tmux
+;; window that another, narrower terminal also shows came back at that
+;; width: the agent's text wrapped short, with tmux's border down the right
+;; edge, until a key made your terminal the latest again.  (A focus-out is
+;; not activity, so losing focus may still go to all of them.)
+
+(defun zetta-ghostel--focus-change (orig)
+  "Run ORIG, `ghostel--focus-change', telling only one terminal of focus-in.
+On a focus-in, only the terminal in the selected window hears of it."
+  (if (not (frame-focus-state))
+      (funcall orig)
+    (let ((buffer (window-buffer (selected-window))))
+      (with-current-buffer buffer
+        (when (and (derived-mode-p 'ghostel-mode)
+                   (bound-and-true-p ghostel--term)
+                   (bound-and-true-p ghostel--process)
+                   (process-live-p ghostel--process)
+                   (fboundp 'ghostel--focus-event))
+          (ghostel--focus-event ghostel--term t))))))
+
+(with-eval-after-load 'ghostel
+  (advice-add 'ghostel--focus-change :around #'zetta-ghostel--focus-change))
+
 ;;; Truecolor clamp
 ;;
 ;; ghostel starts every shell with `COLORTERM=truecolor' (ghostel.el:2169),

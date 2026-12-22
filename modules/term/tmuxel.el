@@ -783,6 +783,7 @@ so, and the preview is the project's file; nothing starts before RET."
         agent-panel-diff-function
         (lambda (pane) (and (fboundp 'zetta-agent-diff--show-beside)
                             (zetta-agent-diff--show-beside pane)))))
+
 ;;; Is a tmux window in front of you?  Asked by the notifiers
 
 ;; ~/.tmux/scripts/pane-in-view asks this over emacsclient before

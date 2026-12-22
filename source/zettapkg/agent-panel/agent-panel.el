@@ -37,6 +37,7 @@
 (require 'tmuxel-summary)
 
 (declare-function agent-diff-pane-totals "agent-diff" (pane))
+(declare-function agent-diff-pane-repositories "agent-diff" (pane))
 (declare-function agent-diff-unreviewed "agent-diff" ())
 (declare-function agent-diff-show-agent "agent-diff" (root sid &optional baseline))
 (defvar tmuxel-sidebar--snap)
@@ -189,6 +190,10 @@ Only those with something to call them by."
                           (seq-take (plist-get turn :edited) agent-panel-file-count))
           :tasks (and tasks-file (agent-panel--cached tasks-file #'agent-panel--tasks))
           :totals (and (fboundp 'agent-diff-pane-totals) (agent-diff-pane-totals id))
+          ;; Each repository it changed, when more than one.
+          :repos (and (fboundp 'agent-diff-pane-repositories)
+                      (cdr (agent-diff-pane-repositories id))
+                      (agent-diff-pane-repositories id))
           :unreviewed (agent-panel--repo-unreviewed (tmuxel-pane-path pane))
           :chats (and transcript (agent-panel--kept-chats transcript)))))
 
@@ -308,12 +313,19 @@ ON-TOGGLE is called with KEY when its title is pressed."
             (agent-panel--section
              "changes" "Changes" (funcall folded-p "changes") toggle
              (and totals
-                  (vui-text (agent-panel--join
-                             (and (plist-get totals :turn)
-                                  (concat "this turn " (agent-panel--changes (plist-get totals :turn))))
-                             (and (plist-get totals :session)
-                                  (concat "this session "
-                                          (agent-panel--changes (plist-get totals :session)))))
+                  (vui-text (mapconcat
+                             (lambda (e)
+                               (agent-panel--join
+                                (and (plist-get data :repos)
+                                     (file-name-nondirectory
+                                      (directory-file-name (plist-get e :root))))
+                                (and (plist-get e :turn)
+                                     (concat "this turn " (agent-panel--changes (plist-get e :turn))))
+                                (and (plist-get e :session)
+                                     (concat "this session "
+                                             (agent-panel--changes (plist-get e :session))))))
+                             (or (plist-get data :repos) (list totals))
+                             "\n")
                             :face 'agent-panel-number))
              (and unreviewed
                   (vui-text (format "%d line%s in the repository not reviewed"

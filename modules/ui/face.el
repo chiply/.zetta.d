@@ -47,6 +47,61 @@ Emacs defaults to 2.  Also applied to existing frames when set through
                 (set-face-attribute 'internal-border nil :background brushup-bg))
              t)
 
+;;; Hover -- a faint purple wash, whatever the theme
+;;
+;; Everything that lights up under the mouse goes through `highlight': the
+;; tmuxel sidebar, the svg-line tab and mode lines, svg-margin, every
+;; `mouse-face'.  Themes make it loud (ef-light: a mint green, #aaeccf), so
+;; it is recomputed from the page on every theme change: the theme's ground
+;; moved a few steps of lightness (darker on a light page, lighter on a dark
+;; one) and tinted purple.  The text on it keeps its own colours.
+
+(defcustom zetta-hover-hue 300.0
+  "Hue of the hover wash, in degrees of CIE LCh (300 is a soft purple)."
+  :type 'float :group 'zetta)
+
+(defcustom zetta-hover-chroma 14.0
+  "How coloured the hover wash is; 0 is a plain grey step."
+  :type 'float :group 'zetta)
+
+(defcustom zetta-hover-step '(5.0 . 9.0)
+  "How far the hover wash is from the page, in L*, as (LIGHT . DARK).
+A dark page needs the larger step to show the same difference."
+  :type '(cons float float) :group 'zetta)
+
+(defun zetta-hover--rgb (colour)
+  "COLOUR as three 0..1 floats.
+Hex is parsed by hand: without a GUI frame (batch, a tty frame on the
+hub) `color-name-to-rgb' snaps every colour to the terminal's palette."
+  (if (string-match "\\`#\\([[:xdigit:]]\\{2\\}\\)\\([[:xdigit:]]\\{2\\}\\)\\([[:xdigit:]]\\{2\\}\\)\\'" colour)
+      (mapcar (lambda (i) (/ (string-to-number (match-string i colour) 16) 255.0))
+              '(1 2 3))
+    (color-name-to-rgb colour)))
+
+(defun zetta-hover-colour (bg dark)
+  "The hover wash for page colour BG, a dark page when DARK."
+  (require 'color)
+  (let* ((lab (apply #'color-srgb-to-lab (zetta-hover--rgb bg)))
+         (l (if dark (+ (car lab) (cdr zetta-hover-step))
+              (- (car lab) (car zetta-hover-step))))
+         (rgb (apply #'color-lab-to-srgb
+                     (color-lch-to-lab (max 0.0 (min 100.0 l)) zetta-hover-chroma
+                                       (degrees-to-radians zetta-hover-hue)))))
+    (apply #'color-rgb-to-hex
+           (append (mapcar (lambda (v) (max 0.0 (min 1.0 v))) rgb) '(2)))))
+
+(defun zetta-hover-style ()
+  "Make `highlight' the faint purple wash for the current theme."
+  (when-let* ((bg (or (bound-and-true-p brushup-bg)
+                      (face-background 'default nil t)))
+              ((zetta-hover--rgb bg)))
+    (set-face-attribute 'highlight nil
+                        :background (zetta-hover-colour bg (bound-and-true-p brushup-dark-p))
+                        :foreground 'unspecified
+                        :distant-foreground 'unspecified)))
+
+(add-to-list 'brushup-styles '(zetta-hover-style) t)
+
 (defun transparency (value)
   (interactive "nTransparency Value 0 - 100 opaque:")
   (set-frame-parameter (selected-frame) 'alpha value))

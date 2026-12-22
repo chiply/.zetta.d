@@ -627,7 +627,77 @@ nothing loads ghostel early).  The faces are defined together, so one
           (setq zetta-ghostel--pushed-palette now)
           (when (fboundp 'ghostel-sync-theme)
             (ghostel-sync-theme))
-          (when was (zetta-ghostel--remap-scrollback was now)))))))
+          (when was (zetta-ghostel--remap-scrollback was now))
+          (zetta-ghostel-export-ghostty-theme now))))))
+
+;;; The same palette in the Ghostty app
+;;
+;; Ghostty draws its own pixels, so nothing above reaches it: on its own it
+;; showed Zenbones raw while ghostel showed Zenbones fitted to the Emacs
+;; theme, and the two drifted apart with every theme change.  So Emacs
+;; writes what it fitted -- the sixteen slots, the page, the ink, the
+;; cursor and the selection -- as a Ghostty theme file, and tells Ghostty
+;; to reload (SIGUSR2).  ~/.files/ghostty/config names that theme; the
+;; bootstrap seeds the file from Zenbones Light so a fresh machine has one
+;; before Emacs first runs.
+;;
+;; The file is never read back here, so the palette cannot feed on itself
+;; (see the commentary of `zetta-ghostel-apply-ansi-palette').
+
+(defcustom zetta-ghostel-ghostty-export-file "~/.config/ghostty/themes/zetta"
+  "Where the fitted palette is written as a Ghostty theme, or nil for nowhere."
+  :type '(choice (const :tag "Do not write one" nil) file)
+  :group 'ghostel)
+
+(defcustom zetta-ghostel-ghostty-reload t
+  "Whether to tell a running Ghostty to reload after the theme file changes."
+  :type 'boolean
+  :group 'ghostel)
+
+(defun zetta-ghostel--ghostty-theme-text (palette)
+  "Ghostty theme text for PALETTE, the 16 slots, with the frame's own colours."
+  (let ((colour (lambda (face attr)
+                  (let ((c (face-attribute face attr nil t)))
+                    (and (stringp c) (zetta-ghostel--rgb c)
+                         (apply #'color-rgb-to-hex
+                                (append (zetta-ghostel--rgb c) '(2))))))))
+    (concat
+     "# Written by Emacs (zetta-ghostel-export-ghostty-theme) on every theme\n"
+     "# change: the palette ghostel shows, fitted to the Emacs theme.  Edits\n"
+     "# here are overwritten.\n"
+     (mapconcat (lambda (pair)
+                  (if (cdr pair) (format "%s = %s\n" (car pair) (cdr pair)) ""))
+                `(("background" . ,(funcall colour 'default :background))
+                  ("foreground" . ,(funcall colour 'default :foreground))
+                  ("cursor-color" . ,(funcall colour 'cursor :background))
+                  ("selection-background" . ,(funcall colour 'region :background)))
+                "")
+     (let ((n -1))
+       (mapconcat (lambda (c) (format "palette = %d=%s\n" (cl-incf n) c))
+                  palette "")))))
+
+(defun zetta-ghostel-export-ghostty-theme (&optional palette)
+  "Write PALETTE as the Ghostty theme `zetta-ghostel-ghostty-export-file'.
+PALETTE defaults to the one last sent to the terminals.  Does nothing
+when the file already says the same, and otherwise tells Ghostty to
+reload when `zetta-ghostel-ghostty-reload' is on."
+  (interactive)
+  (let ((palette (or palette zetta-ghostel--pushed-palette))
+        (file (and zetta-ghostel-ghostty-export-file
+                   (expand-file-name zetta-ghostel-ghostty-export-file))))
+    (when (and file (= (length palette) 16) (seq-every-p #'stringp palette))
+      (let ((text (zetta-ghostel--ghostty-theme-text palette)))
+        (unless (and (file-readable-p file)
+                     (equal text (with-temp-buffer
+                                   (insert-file-contents file)
+                                   (buffer-string))))
+          (make-directory (file-name-directory file) t)
+          ;; Whole or not at all: Ghostty may read it at any moment.
+          (let ((tmp (make-temp-file (expand-file-name ".zetta-" (file-name-directory file)))))
+            (with-temp-file tmp (insert text))
+            (rename-file tmp file t))
+          (when (and zetta-ghostel-ghostty-reload (eq system-type 'darwin))
+            (call-process "pkill" nil 0 nil "-USR2" "-x" "ghostty")))))))
 
 (defcustom zetta-ghostel-remap-scrollback-limit 2000000
   "Largest ghostel buffer whose scrollback is recoloured on a theme change.

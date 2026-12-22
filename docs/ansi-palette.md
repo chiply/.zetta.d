@@ -75,7 +75,13 @@ of its own. In [`chiply/.files`](https://github.com/chiply/.files):
 | `.tmux/themes/tomorrow-powerline.tmux` | pane borders, copy mode, popups, clock |
 | `.config/gitmux/gitmux.cfg` | the git segment's three text rungs |
 | `.config/tmux-powerline/config.sh` | k8s and vpn symbol colours |
-| `.tmux.conf` | the fzf popup theme |
+| `.config/fzf/fzfrc` | every fzf: the shell's, fzf-tab's, the tmux popups' |
+| `.config/starship.toml` | the shell prompt |
+| `.config/bat/config` | bat, `cat` and `man` (the `ansi` theme) |
+
+`palette-lint` (in `.files`, `~/.local/bin`) finds anything that breaks the
+rule: hex and 256-cube colours in those configs, and, run in a scratch tmux
+server, every colour the programs themselves send that is not a slot.
 
 See `TMUX.md` in that repo for the consumer-side notes. Two things to know
 from this side:
@@ -86,10 +92,17 @@ from this side:
   roles there, so roles collide; anything that must stay distinguishable has
   to sit on a different slot first.
 
-The palette also reaches the standalone Ghostty app, which is configured on
-`Zenbones Light` — the very theme ghostel refits. Slot-written chrome
-therefore reads as the same palette in both hosts, fitted in ghostel and raw
-in the app.
+The palette also reaches the standalone Ghostty app. Whenever the fit
+changes, `zetta-ghostel-export-ghostty-theme` writes it — the sixteen slots,
+the page, the ink, the cursor and the selection — to the Ghostty theme
+`zetta` (`zetta-ghostel-ghostty-export-file`) and sends Ghostty SIGUSR2,
+which reloads it. Slot-written chrome is therefore the same colours in both
+hosts. The file is never read back, so the palette cannot feed on itself;
+`bootstrap.sh` seeds it from Zenbones Light for a machine where Emacs has not
+run yet.
+
+Bold text keeps its colour in both: Ghostty's `bold-color` is left unset
+and ghostel has no bold-is-bright, so a bold slot stays on its rung.
 
 ## Gotchas
 

@@ -172,19 +172,26 @@ It is as tall as the line, so the bars of one row's lines join up."
 (defun zetta-tmuxel-margin-bars (buffer)
   "Bars at the lines of sidebar BUFFER whose buffers are on screen.
 The outer column is the terminal's, wide for the one you are in and thin
-for the others; the inner one is its agent-diff's."
+for the others; the middle one is its live chat's (`, T O'), and the
+inner one its agent-diff's."
   (with-current-buffer buffer
     (let ((terminal (face-foreground 'tmuxel-sidebar-shown nil 'default))
+          (chat (face-foreground 'tmuxel-sidebar-chat nil 'default))
           (diff (face-foreground 'tmuxel-sidebar-companion nil 'default))
           out)
       (save-excursion
         (goto-char (point-min))
         (while (not (eobp))
           (when-let* ((shown (get-text-property (point) 'tmuxel-shown)))
-            (push (list :pos (point) :column 1 :color terminal
+            (push (list :pos (point) :column 2 :color terminal
                         :draw (zetta-tmuxel--margin-bar (if (eq shown 'selected) 0.6 0.25))
                         :help (if (eq shown 'selected) "The terminal you are in"
                                 "Terminal on screen"))
+                  out))
+          (when (get-text-property (point) 'tmuxel-chat)
+            (push (list :pos (point) :column 1 :color chat
+                        :draw (zetta-tmuxel--margin-bar 0.6)
+                        :help "Its live chat is on screen")
                   out))
           (when (get-text-property (point) 'tmuxel-companion)
             (push (list :pos (point) :column 0 :color diff
@@ -211,9 +218,9 @@ Where svg-margin cannot draw, in a terminal, tmuxel's own bars stay."
       ;; whitespace, the symbol at point) have no business here.
       (setq-local svg-margin--providers
                   (list (list 'tmuxel :fn #'zetta-tmuxel-margin-bars :side 'left))
-                  ;; Both columns always, so that nothing moves sideways
-                  ;; when a diff opens.
-                  svg-margin-min-left-columns 2
+                  ;; All three columns always, so that nothing moves
+                  ;; sideways when a chat or a diff opens.
+                  svg-margin-min-left-columns 3
                   svg-margin-min-right-columns 0)
       (add-hook 'tmuxel-sidebar-redraw-hook #'zetta-tmuxel--margin-draw nil t)
       (svg-margin-mode 1))))

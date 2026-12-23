@@ -44,7 +44,9 @@
 ;; - turn: since you last sent the active agent a prompt;
 ;; - session: since the active agent's session began;
 ;; - main: since this branch left the main one, commits included, as a
-;;   pull request would show it (`agent-diff-main-branch').
+;;   pull request would show it (`agent-diff-main-branch').  It is as
+;;   fresh as your last fetch: once a merge request is merged, \[agent-diff-fetch-main]
+;;   fetches the main branch, and nothing else, and diffs again.
 ;;
 ;; The turn and session baselines are snapshots of the working tree the
 ;; hook takes then (agent-diff-hook.sh, logged with the edits).  The
@@ -2319,6 +2321,69 @@ changes, without a diff buffer."
         agent-diff--seen-lines nil)
   (agent-diff-refresh))
 
+(defvar-local agent-diff--fetch nil
+  "The `git fetch' of `agent-diff-fetch-main' while it runs.")
+
+(defun agent-diff-fetch-main ()
+  "Fetch the main branch from its remote, then diff again.
+The main baseline is where this branch left the main branch as git
+last saw it, so a merge request merged since still shows here until
+then.  Only that branch is fetched, in the background; git is told
+not to ask for a password, so one it would need is an error instead.
+A local main branch (`agent-diff-main-branch') has nothing to fetch:
+pull it."
+  (interactive)
+  (let* ((buffer (current-buffer))
+         (main agent-diff--main)
+         (default-directory agent-diff--root)
+         (remotes (ignore-errors (process-lines agent-diff-git-program "remote")))
+         (remote (and (stringp main)
+                      (seq-find (lambda (r) (string-prefix-p (concat r "/") main))
+                                remotes))))
+    (cond
+     ((process-live-p agent-diff--fetch) (user-error "Already fetching"))
+     ((not (stringp main)) (user-error "No main branch found to fetch"))
+     ((not remote) (user-error "%s is a local branch: pull it to bring it up to date" main)))
+    (let* ((branch (substring main (1+ (length remote))))
+           (before (ignore-errors (car (process-lines agent-diff-git-program
+                                                      "rev-parse" main))))
+           (errors (generate-new-buffer " *agent-diff-fetch*" t))
+           (process-environment (cons "GIT_TERMINAL_PROMPT=0" process-environment)))
+      (message "Fetching %s..." main)
+      (setq agent-diff--fetch
+            (make-process
+             :name "agent-diff-fetch"
+             :buffer errors
+             :command (list agent-diff-git-program "fetch" "--quiet" remote branch)
+             :connection-type 'pipe
+             :noquery t
+             :sentinel
+             (lambda (process _event)
+               (unless (process-live-p process)
+                 (let ((out (with-current-buffer errors (string-trim (buffer-string)))))
+                   (kill-buffer errors)
+                   (if (/= (process-exit-status process) 0)
+                       (message "Fetching %s failed: %s" main out)
+                     (when (buffer-live-p buffer)
+                       (with-current-buffer buffer
+                         (let* ((default-directory agent-diff--root)
+                                (after (ignore-errors
+                                         (car (process-lines agent-diff-git-program
+                                                             "rev-parse" main))))
+                                (merged (and after
+                                             (eql 0 (call-process agent-diff-git-program
+                                                                  nil nil nil "merge-base"
+                                                                  "--is-ancestor" "HEAD" main)))))
+                           (message "%s" (cond ((equal before after)
+                                                (format "%s was up to date" main))
+                                               (merged
+                                                (format "Fetched %s: this branch is in it" main))
+                                               (t
+                                                (format "Fetched %s: this branch is not in \
+it, or went in squashed" main))))
+                           (agent-diff-refresh))))))))))
+      (process-put agent-diff--fetch 'agent-diff-buffer buffer))))
+
 (defun agent-diff-cycle-baseline ()
   "Show the next baseline: HEAD, the turn, the session, then the main branch.
 Those with nothing to compare with are passed over."
@@ -2486,6 +2551,7 @@ Signal an error with git's message if it fails."
   "P" #'agent-diff-previous-file
   "g" #'agent-diff-refresh
   "b" #'agent-diff-cycle-baseline
+  "F" #'agent-diff-fetch-main
   "a" #'agent-diff-pick-agent
   "A" #'agent-diff-only-agent
   "s" #'agent-diff-stage

@@ -82,6 +82,7 @@
       (kbd "<backtab>") #'agent-diff-cycle-levels
       "gr" #'agent-diff-refresh
       "b" #'agent-diff-cycle-baseline
+      "F" #'agent-diff-fetch-main
       "a" #'agent-diff-pick-agent
       "A" #'agent-diff-only-agent
       "s" #'agent-diff-stage

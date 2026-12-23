@@ -85,6 +85,7 @@ are `z1`, `z2` and `z3`.
 | `S-TAB`        | cycle the levels: files → hunks → everything                   |
 | `1` `2` `3` (`z1` `z2` `z3`) | show that level; `zM` = 1, `zR` = 3              |
 | `b`            | next baseline: HEAD → turn → session → main → HEAD             |
+| `F`            | fetch the main branch and diff again (after a merge upstream)  |
 | `a`            | pick the active agent, or go back to following the last editor |
 | `A`            | show only the active agent's files, or everything again        |
 | `s` / `S`      | stage the hunk / the whole file                                |
@@ -114,6 +115,12 @@ The diff can start from four points, and `b` cycles through them:
   not pushed yet. The branch is the one the remote calls its default
   (`origin/main`, say), as of your last fetch; set
   `agent-diff-main-branch` for another, per repository if you like.
+
+  agent-diff never fetches by itself. Once a merge request is merged,
+  `F` fetches the main branch, and nothing else, then diffs again; a
+  merged branch then shows only what is not committed. A squash merge
+  is the exception: the branch's own commits never enter main, so they
+  stay in the diff until you move to main or rebase onto it.
 
 The turn and session baselines come from snapshots the hook takes when a
 session starts and when you send a prompt (see [Setup](#setup)). A

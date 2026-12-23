@@ -123,6 +123,23 @@ their column."
             (nerd-icons-icon-for-mode mode :face 'shadow)
           (zetta-tmuxel--icon 'nerd-icons-mdicon "nf-md-cog_outline" 'shadow))))))
 
+(declare-function tmuxel-buffer-window "tmuxel-terminal")
+(declare-function tmuxel-window-command "tmuxel-tmux")
+(defvar zetta-line-buffer-glyph-functions)
+(defvar tmuxel--home)
+
+(defun zetta-tmuxel-buffer-glyph ()
+  "The icon of what runs in this tmuxel buffer's window, or nil.
+For its tab and mode line, which would otherwise show every terminal
+alike: an agent gets the robot, a shell the terminal.  From the window
+as tmuxel last saw it, so drawing a tab never asks tmux."
+  (when-let* (((bound-and-true-p tmuxel--home))
+              (window (tmuxel-buffer-window)))
+    (zetta-tmuxel--program-icon (tmuxel-window-command window))))
+
+(with-eval-after-load 'tmuxel-terminal
+  (add-hook 'zetta-line-buffer-glyph-functions #'zetta-tmuxel-buffer-glyph))
+
 (defun zetta-tmuxel--named-with-icon-p (name)
   "Return non-nil when window NAME starts with an icon-font glyph.
 tmux-nerd-font-window-name (~/.tmux.conf) names windows \"<icon> program\":
@@ -797,7 +814,6 @@ so, and the preview is the project's file; nothing starts before RET."
 ;; notify-done or claude-notify.sh raise a banner: a window you are
 ;; watching in a tmuxel buffer needs none.
 
-(defvar tmuxel--home)
 (defvar tmuxel--drift)
 
 (defun zetta-tmuxel-window-in-view-p (window-id)

@@ -1567,11 +1567,19 @@ so a missing font costs the bar its typeface and never its icons."
 ;; the default-face height, so the bars track default-text-scale without
 ;; any config-side helper.
 
+(defvar zetta-line-buffer-glyph-functions nil
+  "Functions that may know a better glyph for the current buffer.
+Each is called with no argument in the buffer and returns a nerd-icons
+glyph or nil; the first glyph wins over `nerd-icons-icon-for-buffer'.
+For buffers it only knows by mode, such as every terminal alike.")
+
 (defun zetta-line-buffer-glyph (&optional buffer)
   "Nerd-font file-type glyph for BUFFER (current by default), or nil."
   (and (featurep 'nerd-icons)
        (with-current-buffer (or buffer (current-buffer))
-         (zetta-line--glyph (ignore-errors (nerd-icons-icon-for-buffer))))))
+         (zetta-line--glyph
+          (or (run-hook-with-args-until-success 'zetta-line-buffer-glyph-functions)
+              (ignore-errors (nerd-icons-icon-for-buffer)))))))
 
 (defun zetta-circle-number (n)
   "Return a Nerd-Font circled-number glyph for integer N, or nil.

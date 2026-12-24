@@ -98,6 +98,26 @@ so a notification is never silently lost to a bad read."
     (zetta-notify--play-sound)
     (alert-message-notify info)))
 
+;;;; alert's log
+;;
+;; alert logs every alert through log4e, and makes its logging functions
+;; the first time it logs, by calling the macro `log4e:deflogger' from
+;; its compiled `alert-log-notify'.  Compiled where log4e was missing (a
+;; rebuild, a native compile in another process), that call is a call of
+;; a macro as a function: "invalid-function log4e:deflogger", on whatever
+;; alert came first, often on coming back to Emacs.  Made here, when alert
+;; loads, they are there before it looks, and it never takes that branch.
+
+(with-eval-after-load 'alert
+  (when (and (featurep 'log4e) (not (fboundp 'alert--log-info)))
+    (with-demoted-errors "zetta: alert's log: %S"
+      ;; `eval': expanded now, with log4e loaded, whatever compiles this.
+      (eval '(log4e:deflogger "alert" "%t [%l] %m" "%H:%M:%S") t)
+      (when (fboundp 'alert--log-set-level)
+        (funcall 'alert--log-set-level alert-log-level))
+      (when (fboundp 'alert--log-enable-logging)
+        (funcall 'alert--log-enable-logging)))))
+
 ;;;; Shared notification entry point
 ;;
 ;; Anything that needs to interrupt the user from outside the current

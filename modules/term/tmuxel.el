@@ -134,6 +134,8 @@ For its tab and mode line, which would otherwise show every terminal
 alike: an agent gets the robot, a shell the terminal.  From the window
 as tmuxel last saw it, so drawing a tab never asks tmux."
   (when-let* (((bound-and-true-p tmuxel--home))
+              ;; Newer than some tmuxel checkouts: without it, no glyph.
+              ((fboundp 'tmuxel-buffer-window))
               (window (tmuxel-buffer-window)))
     (zetta-tmuxel--program-icon (tmuxel-window-command window))))
 
@@ -193,7 +195,9 @@ for the others; the middle one is its live chat's (`, T O'), and the
 inner one its agent-diff's."
   (with-current-buffer buffer
     (let ((terminal (face-foreground 'tmuxel-sidebar-shown nil 'default))
-          (chat (face-foreground 'tmuxel-sidebar-chat nil 'default))
+          ;; An older tmuxel has no chat face, and marks no chat rows.
+          (chat (and (facep 'tmuxel-sidebar-chat)
+                     (face-foreground 'tmuxel-sidebar-chat nil 'default)))
           (diff (face-foreground 'tmuxel-sidebar-companion nil 'default))
           out)
       (save-excursion

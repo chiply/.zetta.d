@@ -1382,6 +1382,49 @@ With point back on the cursor the redraw that follows is free to move it."
           (funcall orig-fn event))
       (funcall orig-fn event))))
 
+;; A trackpad, with pixel scrolling on (`pixel-scroll-precision-mode',
+;; ultra-scroll), sends a stream of small wheel events, dozens a swipe;
+;; ghostel made each a whole click of the wheel for the program that has
+;; the mouse, and tmux scrolls five lines a click.  So these are paced by
+;; their pixels instead: one click for every `zetta-ghostel-wheel-lines'
+;; lines the fingers moved, and the text keeps up with them, as in any
+;; other buffer.  An event with no pixels, a plain wheel's, is a click.
+(defcustom zetta-ghostel-wheel-lines 5
+  "Lines the program under the mouse scrolls for one click of the wheel.
+tmux's copy mode scrolls 5.  Smooth scrolling is turned into clicks at
+that many lines' worth of movement each; smaller makes it faster."
+  :type 'number
+  :group 'zetta)
+
+(defvar-local zetta-ghostel--wheel-pixels 0
+  "Movement of smooth scrolling not yet sent as a click; up is positive.")
+
+(defun zetta-ghostel--mouse-tracked-p ()
+  "Return non-nil when this terminal's program has the mouse."
+  (and ghostel--term
+       (seq-some (lambda (mode) (ghostel--mode-enabled ghostel--term mode))
+                 '(1000 1002 1003))))
+
+(defun zetta-ghostel--pace-wheel (orig-fn event button)
+  "Send smooth wheel EVENT to the program as clicks of BUTTON, by its pixels.
+Around `ghostel--forward-scroll-event', which ORIG-FN is: return non-nil
+when the event is the program's, even when it makes no click yet."
+  (let ((delta (nth 4 event)))
+    (if (not (and (consp delta) (numberp (cdr delta))
+                  (zetta-ghostel--mouse-tracked-p)))
+        (funcall orig-fn event button)
+      (let* ((sign (if (eql button 4) 1 -1))
+             (step (* zetta-ghostel-wheel-lines (default-line-height)))
+             (pixels (if (= (cl-signum zetta-ghostel--wheel-pixels) (- sign))
+                         0              ; turned round: start again
+                       zetta-ghostel--wheel-pixels)))
+        (setq pixels (+ pixels (* sign (abs (cdr delta)))))
+        (while (>= (abs pixels) step)
+          (funcall orig-fn event button)
+          (setq pixels (- pixels (* sign step))))
+        (setq zetta-ghostel--wheel-pixels pixels)
+        t))))
+
 (defun zetta-ghostel--reenable-scroll-from-elsewhere (&rest _)
   "Turn this terminal's wheel intercept back on when it is not selected.
 After `ghostel--redispatch-scroll-event', which plans that on the
@@ -1446,6 +1489,7 @@ selected does not run."
   (advice-add 'ghostel--drop :around #'zetta-ghostel--drop-in-target)
   (advice-add 'ghostel--scroll-intercept-up :around #'zetta-ghostel--scroll-in-target)
   (advice-add 'ghostel--scroll-intercept-down :around #'zetta-ghostel--scroll-in-target)
+  (advice-add 'ghostel--forward-scroll-event :around #'zetta-ghostel--pace-wheel)
   (advice-add 'ghostel--redispatch-scroll-event :after
               #'zetta-ghostel--reenable-scroll-from-elsewhere)
   (advice-add 'ghostel--set-cursor-style :around

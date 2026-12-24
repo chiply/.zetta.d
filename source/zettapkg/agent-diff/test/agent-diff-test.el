@@ -1163,3 +1163,24 @@
             (agent-diff--replace "small\n")
             (agent-diff--replace (agent-diff--text agent-diff--files))
             (should (< (- (float-time) t0) 0.2))))))))
+
+(ert-deftest agent-diff-test-repository-order-drops-unchanged ()
+  ;; The repository it began in stays, changed or not; others only changed.
+  (let ((a (list :root "/a/" :session-at 1 :turn '(0 0 0) :session '(0 0 0)))
+        (b (list :root "/b/" :session-at 2 :turn nil :session '(0 0 1)))
+        (c (list :root "/c/" :session-at 3 :turn '(2 0 1) :session '(2 0 1))))
+    (should (equal (agent-diff--repository-order (list c b a)) (list a c)))
+    (should (null (agent-diff--repository-order nil)))))
+
+(ert-deftest agent-diff-test-buffer-name-twins ()
+  ;; Two repositories of one name: both diffs say which.
+  (let ((one (generate-new-buffer "*diff: tmuxel*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer one
+            (agent-diff-mode)
+            (setq agent-diff--root "/x/source_code/tmuxel/"))
+          (should (equal (agent-diff-buffer-name "/x/source_code/tmuxel/") "*diff: tmuxel*"))
+          (should (equal (agent-diff-buffer-name "/x/sources/tmuxel/") "*diff: sources/tmuxel*"))
+          (should (equal (buffer-name one) "*diff: source_code/tmuxel*")))
+      (kill-buffer one))))

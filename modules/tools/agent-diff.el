@@ -196,28 +196,32 @@ and clicking another shows it here."
   (let ((quiet (or (bound-and-true-p brushup-fg-5) "#808080"))
         (chip (or (bound-and-true-p brushup-fg) "#202020"))
         (buffer (current-buffer)))
+    ;; A row is (LEFT . RIGHT), each a list of segments: the chips are one
+    ;; segment, (:svg-segs ...), so LEFT is a list of it.  As LEFT itself
+    ;; its keyword was drawn, as ":svg-segs".
     (list
-     (apply #'svg-line-segs
-            (mapcar
-             (lambda (r)
-               (let* ((root (plist-get r :root))
-                      (counts (or (plist-get r :turn) (plist-get r :session)))
-                      (text (format " %s%s " (plist-get r :name)
-                                    (if (and counts (< 0 (+ (nth 0 counts) (nth 1 counts))))
-                                        (format " +%d −%d" (nth 0 counts) (nth 1 counts))
-                                      ""))))
-                 (apply #'svg-line-seg text
-                        :id (list 'repo root buffer)
-                        :help (format "%s (o: the next one)" root)
-                        :action (lambda ()
-                                  (interactive)
-                                  (with-current-buffer buffer
-                                    (agent-diff-show-repository root)))
-                        :action-help "show this repository's diff"
-                        (if (plist-get r :shown)
-                            (list :bg chip :color (zetta-readable-on chip) :weight "bold")
-                          (list :color quiet)))))
-             repos)))))
+     (list
+      (apply #'svg-line-segs
+             (cl-mapcar
+              (lambda (r name)
+                (let* ((root (plist-get r :root))
+                       (counts (or (plist-get r :turn) (plist-get r :session)))
+                       (text (format " %s%s " name
+                                     (if (and counts (< 0 (+ (nth 0 counts) (nth 1 counts))))
+                                         (format " +%d −%d" (nth 0 counts) (nth 1 counts))
+                                       ""))))
+                  (apply #'svg-line-seg text
+                         :id (list 'repo root buffer)
+                         :help (format "%s (o: the next one)" root)
+                         :action (lambda ()
+                                   (interactive)
+                                   (with-current-buffer buffer
+                                     (agent-diff-show-repository root)))
+                         :action-help "show this repository's diff"
+                         (if (plist-get r :shown)
+                             (list :bg chip :color (zetta-readable-on chip) :weight "bold")
+                           (list :color quiet)))))
+              repos (zetta-agent-diff--repo-names repos)))))))
 
 (defun zetta-agent-diff--header-lines ()
   "Return the rows of a diff's header line: (LEFT . RIGHT) each.

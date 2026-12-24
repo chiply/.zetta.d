@@ -2034,16 +2034,28 @@ After the numstat lines, OUTPUT has the diff against HEAD."
         (agent-diff--index-panes)
         (run-hooks 'agent-diff-totals-changed-hook)))))
 
+(defun agent-diff--changed-p (entry)
+  "Return non-nil when the totals ENTRY count a line changed.
+In the turn or the session: a repository where a command only touched
+files, or whose changes went back as they were, counts none."
+  (seq-some (lambda (key)
+              (when-let* ((counts (plist-get entry key)))
+                (< 0 (+ (nth 0 counts) (nth 1 counts)))))
+            '(:turn :session)))
+
 (defun agent-diff--repository-order (entries)
   "Return ENTRIES, one agent's totals in some repositories, in a fixed order.
 The repository its session began in first, then by when it began working
-in each: no matter which it changed last, they keep their places."
-  (sort (copy-sequence entries)
-        (lambda (a b)
-          (let ((x (or (plist-get a :session-at) most-positive-fixnum))
-                (y (or (plist-get b :session-at) most-positive-fixnum)))
-            (if (/= x y) (< x y)
-              (string< (plist-get a :root) (plist-get b :root)))))))
+in each: no matter which it changed last, they keep their places.  The
+others are left out where nothing is changed (`agent-diff--changed-p'):
+a command that rewrote a checkout, such as a pull, is no work to review."
+  (let ((sorted (sort (copy-sequence entries)
+                      (lambda (a b)
+                        (let ((x (or (plist-get a :session-at) most-positive-fixnum))
+                              (y (or (plist-get b :session-at) most-positive-fixnum)))
+                          (if (/= x y) (< x y)
+                            (string< (plist-get a :root) (plist-get b :root))))))))
+    (and sorted (cons (car sorted) (seq-filter #'agent-diff--changed-p (cdr sorted))))))
 
 (defun agent-diff-agent-repositories (sid)
   "Return the totals of agent SID in each repository it changed.
@@ -2581,8 +2593,31 @@ Signal an error with git's message if it fails."
   (add-hook 'kill-buffer-hook #'agent-diff--stop nil t))
 
 (defun agent-diff-buffer-name (root)
-  "Return the name of the diff buffer of ROOT."
-  (format "*diff: %s*" (file-name-nondirectory (directory-file-name root))))
+  "Return the name of the diff buffer of ROOT.
+Its directory's name; with the directory above it too, \"*diff:
+sources/tmuxel*\", when a diff buffer of another repository of that
+name is open, and that one is renamed so as well."
+  (let* ((dir (directory-file-name root))
+         (name (file-name-nondirectory dir))
+         (long (lambda (dir)
+                 (format "*diff: %s*"
+                         (file-name-concat
+                          (file-name-nondirectory
+                           (directory-file-name (file-name-directory dir)))
+                          (file-name-nondirectory dir)))))
+         (twins (seq-filter
+                 (lambda (b)
+                   (let ((other (buffer-local-value 'agent-diff--root b)))
+                     (and other
+                          (not (equal (file-name-as-directory other)
+                                      (file-name-as-directory dir)))
+                          (equal (file-name-nondirectory (directory-file-name other))
+                                 name))))
+                 (agent-diff--buffers))))
+    (dolist (b twins)
+      (with-current-buffer b
+        (rename-buffer (funcall long (directory-file-name agent-diff--root)) t)))
+    (if twins (funcall long dir) (format "*diff: %s*" name))))
 
 (defun agent-diff-buffer (root)
   "Return the diff buffer of repository ROOT, made if need be."

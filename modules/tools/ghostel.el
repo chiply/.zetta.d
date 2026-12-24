@@ -1388,12 +1388,20 @@ With point back on the cursor the redraw that follows is free to move it."
 ;; the mouse, and tmux scrolls five lines a click.  So these are paced by
 ;; their pixels instead: one click for every `zetta-ghostel-wheel-lines'
 ;; lines the fingers moved, and the text keeps up with them, as in any
-;; other buffer.  An event with no pixels, a plain wheel's, is a click.
-(defcustom zetta-ghostel-wheel-lines 5
-  "Lines the program under the mouse scrolls for one click of the wheel.
-tmux's copy mode scrolls 5.  Smooth scrolling is turned into clicks at
-that many lines' worth of movement each; smaller makes it faster."
+;; other buffer.  tmux scrolls these terminals a line a click (the
+;; WheelUpPane binding in ~/.tmux.conf), so that is a click a line, and
+;; the text moves as soon as the fingers do.  An event with no pixels, a
+;; plain wheel's notch, is `zetta-ghostel-wheel-notch' clicks.
+(defcustom zetta-ghostel-wheel-lines 1
+  "Lines of smooth scrolling that make one click of the wheel.
+Match it to what the program scrolls for a click: tmux scrolls these
+terminals one line.  Larger is slower and coarser."
   :type 'number
+  :group 'zetta)
+
+(defcustom zetta-ghostel-wheel-notch 5
+  "Clicks sent for a notch of a plain mouse wheel."
+  :type 'natnum
   :group 'zetta)
 
 (defvar-local zetta-ghostel--wheel-pixels 0
@@ -1410,9 +1418,14 @@ that many lines' worth of movement each; smaller makes it faster."
 Around `ghostel--forward-scroll-event', which ORIG-FN is: return non-nil
 when the event is the program's, even when it makes no click yet."
   (let ((delta (nth 4 event)))
-    (if (not (and (consp delta) (numberp (cdr delta))
-                  (zetta-ghostel--mouse-tracked-p)))
-        (funcall orig-fn event button)
+    (cond
+     ((not (zetta-ghostel--mouse-tracked-p)) (funcall orig-fn event button))
+     ((not (and (consp delta) (numberp (cdr delta))))
+      (let (sent)
+        (dotimes (_ zetta-ghostel-wheel-notch)
+          (setq sent (funcall orig-fn event button)))
+        sent))
+     (t
       (let* ((sign (if (eql button 4) 1 -1))
              (step (* zetta-ghostel-wheel-lines (default-line-height)))
              (pixels (if (= (cl-signum zetta-ghostel--wheel-pixels) (- sign))
@@ -1423,7 +1436,7 @@ when the event is the program's, even when it makes no click yet."
           (funcall orig-fn event button)
           (setq pixels (- pixels (* sign step))))
         (setq zetta-ghostel--wheel-pixels pixels)
-        t))))
+        t)))))
 
 (defun zetta-ghostel--reenable-scroll-from-elsewhere (&rest _)
   "Turn this terminal's wheel intercept back on when it is not selected.

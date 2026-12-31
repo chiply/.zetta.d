@@ -182,8 +182,14 @@ tint follows a light/dark switch by itself."
     (let ((tint (zetta-solaire-tint-color)))
       ;; Background only -- the foreground stays whatever `default' says, so
       ;; a tinted buffer reads as the same ink on a different page.
+      ;; Nor does it inherit `default', as solaire's own face does: that
+      ;; carried the frame's family into a tinted buffer ahead of the
+      ;; buffer's own remapping, and set the tmuxel sidebar in Terminus
+      ;; rather than its Monaspace.  What it leaves unset comes from the
+      ;; `default' at the end of the remapping anyway.
       (set-face-attribute 'solaire-default-face nil
-                          :background tint :foreground 'unspecified)
+                          :background tint :foreground 'unspecified
+                          :inherit nil)
       ;; The fringe and the line numbers are part of that page.  Set
       ;; explicitly rather than left to `:inherit': the bootstrap paints
       ;; `fringe' to `brushup-bg' and themes give `line-number' a background

@@ -627,7 +627,77 @@ nothing loads ghostel early).  The faces are defined together, so one
           (setq zetta-ghostel--pushed-palette now)
           (when (fboundp 'ghostel-sync-theme)
             (ghostel-sync-theme))
-          (when was (zetta-ghostel--remap-scrollback was now)))))))
+          (when was (zetta-ghostel--remap-scrollback was now))
+          (zetta-ghostel-export-ghostty-theme now))))))
+
+;;; The same palette in the Ghostty app
+;;
+;; Ghostty draws its own pixels, so nothing above reaches it: on its own it
+;; showed Zenbones raw while ghostel showed Zenbones fitted to the Emacs
+;; theme, and the two drifted apart with every theme change.  So Emacs
+;; writes what it fitted -- the sixteen slots, the page, the ink, the
+;; cursor and the selection -- as a Ghostty theme file, and tells Ghostty
+;; to reload (SIGUSR2).  ~/.files/ghostty/config names that theme; the
+;; bootstrap seeds the file from Zenbones Light so a fresh machine has one
+;; before Emacs first runs.
+;;
+;; The file is never read back here, so the palette cannot feed on itself
+;; (see the commentary of `zetta-ghostel-apply-ansi-palette').
+
+(defcustom zetta-ghostel-ghostty-export-file "~/.config/ghostty/themes/zetta"
+  "Where the fitted palette is written as a Ghostty theme, or nil for nowhere."
+  :type '(choice (const :tag "Do not write one" nil) file)
+  :group 'ghostel)
+
+(defcustom zetta-ghostel-ghostty-reload t
+  "Whether to tell a running Ghostty to reload after the theme file changes."
+  :type 'boolean
+  :group 'ghostel)
+
+(defun zetta-ghostel--ghostty-theme-text (palette)
+  "Ghostty theme text for PALETTE, the 16 slots, with the frame's own colours."
+  (let ((colour (lambda (face attr)
+                  (let ((c (face-attribute face attr nil t)))
+                    (and (stringp c) (zetta-ghostel--rgb c)
+                         (apply #'color-rgb-to-hex
+                                (append (zetta-ghostel--rgb c) '(2))))))))
+    (concat
+     "# Written by Emacs (zetta-ghostel-export-ghostty-theme) on every theme\n"
+     "# change: the palette ghostel shows, fitted to the Emacs theme.  Edits\n"
+     "# here are overwritten.\n"
+     (mapconcat (lambda (pair)
+                  (if (cdr pair) (format "%s = %s\n" (car pair) (cdr pair)) ""))
+                `(("background" . ,(funcall colour 'default :background))
+                  ("foreground" . ,(funcall colour 'default :foreground))
+                  ("cursor-color" . ,(funcall colour 'cursor :background))
+                  ("selection-background" . ,(funcall colour 'region :background)))
+                "")
+     (let ((n -1))
+       (mapconcat (lambda (c) (format "palette = %d=%s\n" (cl-incf n) c))
+                  palette "")))))
+
+(defun zetta-ghostel-export-ghostty-theme (&optional palette)
+  "Write PALETTE as the Ghostty theme `zetta-ghostel-ghostty-export-file'.
+PALETTE defaults to the one last sent to the terminals.  Does nothing
+when the file already says the same, and otherwise tells Ghostty to
+reload when `zetta-ghostel-ghostty-reload' is on."
+  (interactive)
+  (let ((palette (or palette zetta-ghostel--pushed-palette))
+        (file (and zetta-ghostel-ghostty-export-file
+                   (expand-file-name zetta-ghostel-ghostty-export-file))))
+    (when (and file (= (length palette) 16) (seq-every-p #'stringp palette))
+      (let ((text (zetta-ghostel--ghostty-theme-text palette)))
+        (unless (and (file-readable-p file)
+                     (equal text (with-temp-buffer
+                                   (insert-file-contents file)
+                                   (buffer-string))))
+          (make-directory (file-name-directory file) t)
+          ;; Whole or not at all: Ghostty may read it at any moment.
+          (let ((tmp (make-temp-file (expand-file-name ".zetta-" (file-name-directory file)))))
+            (with-temp-file tmp (insert text))
+            (rename-file tmp file t))
+          (when (and zetta-ghostel-ghostty-reload (eq system-type 'darwin))
+            (call-process "pkill" nil 0 nil "-USR2" "-x" "ghostty")))))))
 
 (defcustom zetta-ghostel-remap-scrollback-limit 2000000
   "Largest ghostel buffer whose scrollback is recoloured on a theme change.
@@ -704,6 +774,36 @@ as a way to check what the current theme actually produces."
 (with-eval-after-load 'brushup
   (add-to-list 'brushup-styles '(zetta-ghostel-apply-ansi-palette) t))
 (with-eval-after-load 'ghostel (zetta-ghostel-apply-ansi-palette))
+
+;;; Focus: only the terminal you are in
+;;
+;; When the frame gains focus, ghostel tells EVERY terminal so, hidden
+;; ones too (`ghostel--focus-change' walks `buffer-list', though its
+;; docstring says the selected frame).  tmux counts a focus-in as
+;; activity, and with `window-size latest' a window shown by several
+;; clients takes the size of the most recently active one.  So switching
+;; back to Emacs made each tmuxel terminal the latest in turn, and a tmux
+;; window that another, narrower terminal also shows came back at that
+;; width: the agent's text wrapped short, with tmux's border down the right
+;; edge, until a key made your terminal the latest again.  (A focus-out is
+;; not activity, so losing focus may still go to all of them.)
+
+(defun zetta-ghostel--focus-change (orig)
+  "Run ORIG, `ghostel--focus-change', telling only one terminal of focus-in.
+On a focus-in, only the terminal in the selected window hears of it."
+  (if (not (frame-focus-state))
+      (funcall orig)
+    (let ((buffer (window-buffer (selected-window))))
+      (with-current-buffer buffer
+        (when (and (derived-mode-p 'ghostel-mode)
+                   (bound-and-true-p ghostel--term)
+                   (bound-and-true-p ghostel--process)
+                   (process-live-p ghostel--process)
+                   (fboundp 'ghostel--focus-event))
+          (ghostel--focus-event ghostel--term t))))))
+
+(with-eval-after-load 'ghostel
+  (advice-add 'ghostel--focus-change :around #'zetta-ghostel--focus-change))
 
 ;;; Truecolor clamp
 ;;
@@ -1282,6 +1382,62 @@ With point back on the cursor the redraw that follows is free to move it."
           (funcall orig-fn event))
       (funcall orig-fn event))))
 
+;; A trackpad, with pixel scrolling on (`pixel-scroll-precision-mode',
+;; ultra-scroll), sends a stream of small wheel events, dozens a swipe;
+;; ghostel made each a whole click of the wheel for the program that has
+;; the mouse, and tmux scrolls five lines a click.  So these are paced by
+;; their pixels instead: one click for every `zetta-ghostel-wheel-lines'
+;; lines the fingers moved, and the text keeps up with them, as in any
+;; other buffer.  tmux scrolls these terminals a line a click (the
+;; WheelUpPane binding in ~/.tmux.conf), so that is a click a line, and
+;; the text moves as soon as the fingers do.  An event with no pixels, a
+;; plain wheel's notch, is `zetta-ghostel-wheel-notch' clicks.
+(defcustom zetta-ghostel-wheel-lines 1
+  "Lines of smooth scrolling that make one click of the wheel.
+Match it to what the program scrolls for a click: tmux scrolls these
+terminals one line.  Larger is slower and coarser."
+  :type 'number
+  :group 'zetta)
+
+(defcustom zetta-ghostel-wheel-notch 5
+  "Clicks sent for a notch of a plain mouse wheel."
+  :type 'natnum
+  :group 'zetta)
+
+(defvar-local zetta-ghostel--wheel-pixels 0
+  "Movement of smooth scrolling not yet sent as a click; up is positive.")
+
+(defun zetta-ghostel--mouse-tracked-p ()
+  "Return non-nil when this terminal's program has the mouse."
+  (and ghostel--term
+       (seq-some (lambda (mode) (ghostel--mode-enabled ghostel--term mode))
+                 '(1000 1002 1003))))
+
+(defun zetta-ghostel--pace-wheel (orig-fn event button)
+  "Send smooth wheel EVENT to the program as clicks of BUTTON, by its pixels.
+Around `ghostel--forward-scroll-event', which ORIG-FN is: return non-nil
+when the event is the program's, even when it makes no click yet."
+  (let ((delta (nth 4 event)))
+    (cond
+     ((not (zetta-ghostel--mouse-tracked-p)) (funcall orig-fn event button))
+     ((not (and (consp delta) (numberp (cdr delta))))
+      (let (sent)
+        (dotimes (_ zetta-ghostel-wheel-notch)
+          (setq sent (funcall orig-fn event button)))
+        sent))
+     (t
+      (let* ((sign (if (eql button 4) 1 -1))
+             (step (* zetta-ghostel-wheel-lines (default-line-height)))
+             (pixels (if (= (cl-signum zetta-ghostel--wheel-pixels) (- sign))
+                         0              ; turned round: start again
+                       zetta-ghostel--wheel-pixels)))
+        (setq pixels (+ pixels (* sign (abs (cdr delta)))))
+        (while (>= (abs pixels) step)
+          (funcall orig-fn event button)
+          (setq pixels (- pixels (* sign step))))
+        (setq zetta-ghostel--wheel-pixels pixels)
+        t)))))
+
 (defun zetta-ghostel--reenable-scroll-from-elsewhere (&rest _)
   "Turn this terminal's wheel intercept back on when it is not selected.
 After `ghostel--redispatch-scroll-event', which plans that on the
@@ -1346,6 +1502,7 @@ selected does not run."
   (advice-add 'ghostel--drop :around #'zetta-ghostel--drop-in-target)
   (advice-add 'ghostel--scroll-intercept-up :around #'zetta-ghostel--scroll-in-target)
   (advice-add 'ghostel--scroll-intercept-down :around #'zetta-ghostel--scroll-in-target)
+  (advice-add 'ghostel--forward-scroll-event :around #'zetta-ghostel--pace-wheel)
   (advice-add 'ghostel--redispatch-scroll-event :after
               #'zetta-ghostel--reenable-scroll-from-elsewhere)
   (advice-add 'ghostel--set-cursor-style :around

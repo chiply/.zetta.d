@@ -906,6 +906,46 @@
               (should (eq agent-diff--baseline 'head))))
         (delete-directory agent-diff-log-directory t)))))
 
+(ert-deftest agent-diff-test-fetch-main ()
+  "Once the branch is merged upstream, a fetch takes it out of the main baseline."
+  (agent-diff-test--with-repo
+    (let* ((agent-diff-fswatch-program nil)
+           (upstream dir)
+           (clone (file-name-as-directory (make-temp-file "agent-diff-clone" t)))
+           (buffer nil)
+           (stat (lambda () (cdr (assq 'main (buffer-local-value 'agent-diff--stats buffer)))))
+           (wait (lambda ()
+                   (let ((deadline (+ (float-time) 10)))
+                     (while (and (process-live-p (buffer-local-value 'agent-diff--fetch buffer))
+                                 (< (float-time) deadline))
+                       (accept-process-output nil 0.02)))
+                   (agent-diff-test--settle buffer))))
+      (unwind-protect
+          (let ((default-directory clone))
+            (agent-diff-test--git "clone" "-q" upstream ".")
+            (agent-diff-test--git "checkout" "-q" "-b" "topic")
+            (agent-diff-test--replace-line "a.txt" "a3" "a3 merged")
+            (agent-diff-test--git "commit" "-q" "-a" "-m" "topic")
+            (agent-diff-test--git "push" "-q" "origin" "topic")
+            (setq buffer (agent-diff-buffer clone))
+            (agent-diff-test--settle buffer)
+            (with-current-buffer buffer
+              (should (equal agent-diff--main "origin/main"))
+              (should (equal (funcall stat) '(1 1 1)))
+              ;; Merged upstream: nothing changes here until a fetch.
+              (let ((default-directory upstream))
+                (agent-diff-test--git "merge" "-q" "--no-ff" "-m" "merge" "topic"))
+              (agent-diff-test--settle buffer)
+              (should (equal (funcall stat) '(1 1 1)))
+              (agent-diff-fetch-main)
+              (funcall wait)
+              (should (equal (funcall stat) '(0 0 0)))
+              ;; A local main branch has nothing to fetch.
+              (let ((agent-diff--main "main"))
+                (should-error (agent-diff-fetch-main) :type 'user-error))))
+        (when (buffer-live-p buffer) (kill-buffer buffer))
+        (delete-directory clone t)))))
+
 (ert-deftest agent-diff-test-tint ()
   (pcase-dolist (`(,page ,ink ,added ,removed)
                  '(("#ffffff" "#202020" "#d0f0d0" "#ffd8d5")
@@ -1123,3 +1163,24 @@
             (agent-diff--replace "small\n")
             (agent-diff--replace (agent-diff--text agent-diff--files))
             (should (< (- (float-time) t0) 0.2))))))))
+
+(ert-deftest agent-diff-test-repository-order-drops-unchanged ()
+  ;; The repository it began in stays, changed or not; others only changed.
+  (let ((a (list :root "/a/" :session-at 1 :turn '(0 0 0) :session '(0 0 0)))
+        (b (list :root "/b/" :session-at 2 :turn nil :session '(0 0 1)))
+        (c (list :root "/c/" :session-at 3 :turn '(2 0 1) :session '(2 0 1))))
+    (should (equal (agent-diff--repository-order (list c b a)) (list a c)))
+    (should (null (agent-diff--repository-order nil)))))
+
+(ert-deftest agent-diff-test-buffer-name-twins ()
+  ;; Two repositories of one name: both diffs say which.
+  (let ((one (generate-new-buffer "*diff: tmuxel*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer one
+            (agent-diff-mode)
+            (setq agent-diff--root "/x/source_code/tmuxel/"))
+          (should (equal (agent-diff-buffer-name "/x/source_code/tmuxel/") "*diff: tmuxel*"))
+          (should (equal (agent-diff-buffer-name "/x/sources/tmuxel/") "*diff: sources/tmuxel*"))
+          (should (equal (buffer-name one) "*diff: source_code/tmuxel*")))
+      (kill-buffer one))))

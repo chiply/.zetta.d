@@ -87,6 +87,7 @@
     (activity nerd-icons-mdicon "nf-md-circle_medium")
     (idle nerd-icons-mdicon "nf-md-checkbox_blank_circle_outline")
     (note nerd-icons-mdicon "nf-md-note_text_outline")
+    (left-off nerd-icons-mdicon "nf-md-bookmark_outline")
     (fold-open nerd-icons-codicon "nf-cod-chevron_down")
     (fold-closed nerd-icons-codicon "nf-cod-chevron_right")
     ;; Before their numbers in the tmux heading.
@@ -94,6 +95,28 @@
     (windows nerd-icons-mdicon "nf-md-window_maximize")
     (panes nerd-icons-mdicon "nf-md-view_split_vertical"))
   "Icons of tmuxel's states, fold markers and counts: (KIND FUNCTION NAME).")
+
+(declare-function tmuxel-companion-exact-text "tmuxel-companion" (beg end &optional loose))
+(declare-function ghostel-copy-mode-exit "ghostel")
+(defvar tmuxel--home)
+
+(defun zetta-tmuxel--exact-copy (copy)
+  "Copy the region as the agent of this tmuxel buffer wrote it, else by COPY.
+Around `ghostel-copy-mode-copy': on screen, a line the agent's program
+wrapped and a line break look alike; its transcript tells them apart
+\(see `tmuxel-companion-exact-text').  Not found there, ghostel copies it."
+  (let ((found (and (use-region-p) (bound-and-true-p tmuxel--home)
+                    (fboundp 'tmuxel-companion-exact-text)
+                    (ignore-errors (tmuxel-companion-exact-text
+                                    (region-beginning) (region-end))))))
+    (if (not (cdr found))
+        (funcall copy)
+      (kill-new (car found))
+      (message "Copied, as the agent wrote it")
+      (ghostel-copy-mode-exit))))
+
+(with-eval-after-load 'ghostel
+  (advice-add 'ghostel-copy-mode-copy :around #'zetta-tmuxel--exact-copy))
 
 (defun zetta-tmuxel--icon (fn name &optional face)
   "Return the glyph nerd-icons FN has for NAME, in FACE and no font.
@@ -123,6 +146,25 @@ their column."
             (nerd-icons-icon-for-mode mode :face 'shadow)
           (zetta-tmuxel--icon 'nerd-icons-mdicon "nf-md-cog_outline" 'shadow))))))
 
+(declare-function tmuxel-buffer-window "tmuxel-terminal")
+(declare-function tmuxel-window-command "tmuxel-tmux")
+(defvar zetta-line-buffer-glyph-functions)
+(defvar tmuxel--home)
+
+(defun zetta-tmuxel-buffer-glyph ()
+  "The icon of what runs in this tmuxel buffer's window, or nil.
+For its tab and mode line, which would otherwise show every terminal
+alike: an agent gets the robot, a shell the terminal.  From the window
+as tmuxel last saw it, so drawing a tab never asks tmux."
+  (when-let* (((bound-and-true-p tmuxel--home))
+              ;; Newer than some tmuxel checkouts: without it, no glyph.
+              ((fboundp 'tmuxel-buffer-window))
+              (window (tmuxel-buffer-window)))
+    (zetta-tmuxel--program-icon (tmuxel-window-command window))))
+
+(with-eval-after-load 'tmuxel-terminal
+  (add-hook 'zetta-line-buffer-glyph-functions #'zetta-tmuxel-buffer-glyph))
+
 (defun zetta-tmuxel--named-with-icon-p (name)
   "Return non-nil when window NAME starts with an icon-font glyph.
 tmux-nerd-font-window-name (~/.tmux.conf) names windows \"<icon> program\":
@@ -144,79 +186,26 @@ a second icon in front of that would only repeat it."
                (zetta-tmuxel--program-icon (tmuxel-pane-command object))))
       ('task (pcase (plist-get object :kind)
                ("agent" (zetta-tmuxel--icon 'nerd-icons-mdicon "nf-md-robot_outline" 'shadow))
+               ;; An MCP server: a plug for a process of the agent's own,
+               ;; a cloud for one it reaches over the network.
+               ("mcp" (zetta-tmuxel--icon 'nerd-icons-mdicon
+                                          (if (plist-get object :local)
+                                              "nf-md-power_plug_outline"
+                                            "nf-md-cloud_outline")
+                                          'shadow))
                (_ (zetta-tmuxel--icon 'nerd-icons-mdicon "nf-md-console_line" 'shadow))))
       (_ (when-let* ((entry (assq kind zetta-tmuxel-kind-icons)))
            (zetta-tmuxel--icon (nth 1 entry) (nth 2 entry)))))))
 
-;;; What is on screen: bars in the svg-margin gutter
+;;; What is on screen: faces, not bars
 
-;; tmuxel can draw these in its first columns itself; here they go where
-;; the other line markers are, left of the line numbers, and the text
-;; gets the columns back.  tmuxel marks the rows and says when it has
-;; redrawn (`tmuxel-shown', `tmuxel-companion', `tmuxel-sidebar-redraw-hook').
+;; Without its bars, tmuxel says it in faces: the name of the terminal you
+;; are in sits on a band, those of terminals on screen on a fainter one;
+;; an agent's diff totals are underlined while its diff is on screen, and
+;; its summary while its live chat is (`zetta-tmuxel-style').
 
 (defvar tmuxel-sidebar-bars)
-(defvar svg-margin--providers)
-(defvar svg-margin-min-left-columns)
-(defvar svg-margin-min-right-columns)
-(declare-function svg-margin-mode "svg-margin")
-(declare-function svg-margin--text-scale "svg-margin")
-(declare-function svg-rectangle "svg")
-
-(defun zetta-tmuxel--margin-bar (share)
-  "Return a drawer of a bar that fills SHARE of its cell's width.
-It is as tall as the line, so the bars of one row's lines join up."
-  (lambda (svg x y w h color)
-    (svg-rectangle svg x y (max 1 (round (* w share))) h :fill color)))
-
-(defun zetta-tmuxel-margin-bars (buffer)
-  "Bars at the lines of sidebar BUFFER whose buffers are on screen.
-The outer column is the terminal's, wide for the one you are in and thin
-for the others; the inner one is its agent-diff's."
-  (with-current-buffer buffer
-    (let ((terminal (face-foreground 'tmuxel-sidebar-shown nil 'default))
-          (diff (face-foreground 'tmuxel-sidebar-companion nil 'default))
-          out)
-      (save-excursion
-        (goto-char (point-min))
-        (while (not (eobp))
-          (when-let* ((shown (get-text-property (point) 'tmuxel-shown)))
-            (push (list :pos (point) :column 1 :color terminal
-                        :draw (zetta-tmuxel--margin-bar (if (eq shown 'selected) 0.6 0.25))
-                        :help (if (eq shown 'selected) "The terminal you are in"
-                                "Terminal on screen"))
-                  out))
-          (when (get-text-property (point) 'tmuxel-companion)
-            (push (list :pos (point) :column 0 :color diff
-                        :draw (zetta-tmuxel--margin-bar 0.6)
-                        :help "Its diff is on screen")
-                  out))
-          (forward-line 1)))
-      out)))
-
-(defun zetta-tmuxel--margin-draw ()
-  "Draw the sidebar's gutter now.
-svg-margin would by itself, a moment after the text: the bars would blink
-at every tick of an agent's clock."
-  (when (bound-and-true-p svg-margin-mode)
-    (svg-margin--text-scale)))
-
-(defun zetta-tmuxel-margin-setup ()
-  "Show what is on screen in the gutter of this sidebar, not in its text.
-Where svg-margin cannot draw, in a terminal, tmuxel's own bars stay."
-  (let ((gutter (and (fboundp 'svg-margin-mode) (display-graphic-p))))
-    (setq tmuxel-sidebar-bars (not gutter))
-    (when gutter
-      ;; Only these: the providers for files (long lines, trailing
-      ;; whitespace, the symbol at point) have no business here.
-      (setq-local svg-margin--providers
-                  (list (list 'tmuxel :fn #'zetta-tmuxel-margin-bars :side 'left))
-                  ;; Both columns always, so that nothing moves sideways
-                  ;; when a diff opens.
-                  svg-margin-min-left-columns 2
-                  svg-margin-min-right-columns 0)
-      (add-hook 'tmuxel-sidebar-redraw-hook #'zetta-tmuxel--margin-draw nil t)
-      (svg-margin-mode 1))))
+(setq tmuxel-sidebar-bars nil)
 
 ;;; Fonts: the sidebar is set in Monaspace
 
@@ -240,7 +229,14 @@ Where svg-margin cannot draw, in a terminal, tmuxel's own bars stay."
     (tmuxel-sidebar-subagent "Monaspace Radon NF")
     (tmuxel-sidebar-note "Monaspace Radon NF")
     (tmuxel-sidebar-number "Monaspace Krypton NF")
-    (tmuxel-sidebar-command "Monaspace Krypton NF"))
+    (tmuxel-sidebar-command "Monaspace Krypton NF")
+    ;; Under an agent, each kind in its own voice: your terminals plain,
+    ;; subagents handwritten, MCP servers mechanical.
+    (tmuxel-sidebar-terminal "Monaspace Neon NF")
+    (tmuxel-sidebar-terminal-kind "Monaspace Neon NF")
+    (tmuxel-sidebar-subagent-kind "Monaspace Radon NF")
+    (tmuxel-sidebar-mcp "Monaspace Krypton NF")
+    (tmuxel-sidebar-mcp-kind "Monaspace Krypton NF"))
   "Fonts of the tmuxel sidebar: (FACE FAMILY ATTRIBUTE VALUE ...).")
 
 (defvar zetta-tmuxel--fontset nil
@@ -298,9 +294,24 @@ few steps, the tree barely there."
     (set-face-attribute 'tmuxel-sidebar-link-waits nil :foreground brushup-fg-1 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-link-message nil :foreground brushup-fg-4 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-link-files nil :foreground brushup-fg-5 :inherit nil)
-    ;; The bars are images, with the old theme's colours in them.
-    (when-let* ((sidebar (get-buffer "*tmuxel-sidebar*")))
-      (with-current-buffer sidebar (zetta-tmuxel--margin-draw)))))
+    ;; What is on screen: the name of the terminal you are in on a band,
+    ;; others on screen on a fainter one; the diff and the live chat
+    ;; underline the text that stands for them.
+    (set-face-attribute 'tmuxel-sidebar-name-selected nil :inherit nil :underline nil
+                        :background brushup-bg-3 :foreground brushup-fg :extend nil)
+    (set-face-attribute 'tmuxel-sidebar-name-shown nil :inherit nil :underline nil
+                        :background brushup-bg-1)
+    (set-face-attribute 'tmuxel-sidebar-companion-shown nil :inherit nil
+                        :foreground brushup-fg-1 :underline t)
+    (set-face-attribute 'tmuxel-sidebar-chat-shown nil :inherit nil
+                        :foreground brushup-fg-1 :underline '(:style dashes))
+    ;; What is under an agent, by how much it is yours: your terminals in
+    ;; ink, its subagents back, its MCP servers furthest back.
+    (set-face-attribute 'tmuxel-sidebar-terminal nil :inherit nil
+                        :foreground brushup-fg-2 :weight 'bold)
+    (set-face-attribute 'tmuxel-sidebar-mcp nil :inherit nil
+                        :foreground brushup-fg-5 :weight 'normal)
+    (set-face-attribute 'tmuxel-sidebar-kind nil :inherit nil :foreground brushup-fg-5)))
 
 (defun zetta-tmuxel--completion-icon (cand)
   "The icon of tmuxel candidate CAND and a space, for completion UIs."
@@ -415,10 +426,14 @@ After the sidebar's own reconcile, which takes in the new snapshot."
 
 (defvar zetta-tmuxel--summary-system
   "You summarize one turn of a coding agent's work for its user, who runs \
-several agents and glances at a sidebar to tell them apart.  Reply with one \
-line of at most 12 words saying what the turn did or found, past tense, no \
-subject (\"Moved the lint check into a hook; 3 files\").  Name files or \
-features, not tools.  No quotes, no Markdown, no full stop."
+several agents and glances at a sidebar to tell them apart.  Reply with two \
+lines and nothing else.  Line 1: at most 12 words saying what the turn did \
+or found, past tense, no subject (\"Moved the lint check into a hook; 3 \
+files\").  Name files or features, not tools.  Line 2: where things stand \
+now, in 2 to 5 short words (30 characters at most), so the user can pick up \
+where the agent left off: what is pending, what it waits on the user for, or \
+the next step, never what was finished (\"waits on key choice\", \"tests \
+pass, not pushed\", \"next: sidebar wiring\").  No labels, quotes or Markdown, no full stops."
   "What the summary model is told.")
 
 (declare-function gptel-request "gptel")
@@ -436,7 +451,8 @@ features, not tools.  No quotes, no Markdown, no full stop."
 (defvar tmuxel-org--prompt-start)
 
 (defun zetta-tmuxel-summarize (turn callback)
-  "Have `zetta-tmuxel-summary-model' summarize TURN; give CALLBACK the line.
+  "Have `zetta-tmuxel-summary-model' summarize TURN; give CALLBACK the lines.
+The summary of the turn, and where the agent left off: one request.
 A failed request gives it nil, and says nothing: the sidebar goes on
 without a summary."
   (condition-case nil
@@ -455,7 +471,11 @@ without a summary."
                 (gptel-request turn
                   :system zetta-tmuxel--summary-system
                   :callback (lambda (response _info)
-                              (funcall callback (and (stringp response) response)))))))))
+                              ;; The first line is the summary, the second
+                              ;; where the agent left off.
+                              (let ((lines (and (stringp response)
+                                                (split-string response "\n" t "[ \t]+"))))
+                                (funcall callback (nth 0 lines) (nth 1 lines))))))))))
     (error (funcall callback nil))))
 
 (defvar zetta-tmuxel--tidy-directive
@@ -666,6 +686,10 @@ so, and the preview is the project's file; nothing starts before RET."
   (tmuxel-mode 1)
   (keymap-set tmuxel-command-map "i" #'zetta-tmuxinator)
   (keymap-set tmuxel-command-map "d" #'zetta-tmuxel-tidy-prompt)
+  ;; , T h: less around a pane (h both, t tmux's bar, s the shell's prompt).
+  (with-eval-after-load 'which-key
+    (when (boundp 'tmuxel-hud-map)
+      (which-key-add-keymap-based-replacements tmuxel-command-map "h" "heads-up display")))
   (with-eval-after-load 'org-remark
     (advice-add 'org-remark-highlight-mark :after #'tmuxel-org-note-on-highlight))
   (add-hook 'tmuxel-icon-functions #'zetta-tmuxel-icon)
@@ -678,7 +702,6 @@ so, and the preview is the project's file; nothing starts before RET."
   ;; than Terminus, and this gives it as many columns as Terminus has at
   ;; one.  The mode starts once per buffer, so a size you pick yourself
   ;; survives closing it.
-  (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-margin-setup)
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-line-number-font)
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-masthead-setup)
   (add-hook 'tmuxel-reconcile-functions #'zetta-tmuxel--masthead-refresh 90)
@@ -753,12 +776,30 @@ so, and the preview is the project's file; nothing starts before RET."
       "x" #'tmuxel-sidebar-send
       "v" #'tmuxel-sidebar-capture
       "R" #'tmuxel-sidebar-respawn
+      ;; Your own terminals beside the agent at point.
+      "t" #'tmuxel-sidebar-new-terminal
+      "T" #'tmuxel-sidebar-terminals
       "?" #'tmuxel-sidebar-help
       "q" #'quit-window))
   (with-eval-after-load 'project
     (add-to-list 'project-switch-commands '(tmuxel-project "tmux") t)))
 
 ;;; One agent in a panel, drawn with vui
+
+(declare-function agent-panel-show "agent-panel")
+
+(defun zetta-tmuxel-action-panel (target)
+  "Show the panel of the agent in tmux TARGET, a window or pane."
+  (require 'agent-panel)
+  (let* ((snap (tmuxel-snapshot))
+         (panes (if (string-prefix-p "%" target)
+                    (seq-filter (lambda (p) (equal (tmuxel-pane-id p) target))
+                                (tmuxel-snapshot-panes snap))
+                  (when-let* ((w (car (tmuxel--window-of target snap))))
+                    (tmuxel-snapshot-window-panes snap (tmuxel-window-session-id w)
+                                                  (tmuxel-window-id w))))))
+    (agent-panel-show (or (seq-find #'tmuxel-pane-agent panes)
+                          (user-error "No agent in %s" (tmuxel--label target))))))
 
 (declare-function zetta-agent-diff--show-beside "agent-diff")
 (declare-function zetta-agent-diff-diagnostics "agent-diff")
@@ -770,6 +811,11 @@ so, and the preview is the project's file; nothing starts before RET."
   :init
   (with-eval-after-load 'tmuxel
     (keymap-set tmuxel-command-map "I" #'agent-panel))
+  ;; The sidebar's I, on any window or pane: in Embark and the menu.
+  (with-eval-after-load 'tmuxel-actions
+    (when (fboundp 'tmuxel-actions-add)
+      (tmuxel-actions-add '((window "I" zetta-tmuxel-action-panel "agent panel")
+                            (pane "I" zetta-tmuxel-action-panel "agent panel")))))
   (with-eval-after-load 'tmuxel-sidebar
     (keymap-set tmuxel-sidebar-mode-map "I" #'agent-panel-at-point)
     (with-eval-after-load 'evil
@@ -790,7 +836,6 @@ so, and the preview is the project's file; nothing starts before RET."
 ;; notify-done or claude-notify.sh raise a banner: a window you are
 ;; watching in a tmuxel buffer needs none.
 
-(defvar tmuxel--home)
 (defvar tmuxel--drift)
 
 (defun zetta-tmuxel-window-in-view-p (window-id)

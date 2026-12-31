@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.2.17](https://github.com/chiply/.zetta.d/compare/v0.2.16...v0.2.17) (2026-12-31)
+
+
+### Features
+
+* **agent-diff:** an agent's repositories are tabs of one diff window ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **agent-diff:** F fetches the main branch and diffs again ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **face:** a faint purple hover that follows the theme ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **ghostel:** write the fitted palette as a Ghostty theme ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **term:** a tmuxel tab shows what runs in it ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **term:** the sidebar's live-chat bar in the margin ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **tmuxel:** , T h labelled for the heads-up display toggles ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **tmuxel:** companion terminals, sidebar faces, heads-up toggles, agent-diff tabs ([#171](https://github.com/chiply/.zetta.d/issues/171)) ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **tmuxel:** Haiku says where an agent left off, in the summary request ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **tmuxel:** MCP server rows get a plug, or a cloud when remote ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **tmuxel:** sidebar t/T for an agent's own terminals; M-w in copy mode copies as the agent wrote it ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **tmuxel:** sidebar without svg-margin: what is on screen in faces; terminals, subagents and MCP servers in their own voices ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **tmuxel:** the sidebar's agent diff, diff beside and panel, in Embark too ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+
+
+### Bug Fixes
+
+* **agent-diff:** no :svg-segs in the header, no tab for a repo with nothing changed ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **alert:** make alert's log functions when alert loads ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **ghostel:** a click a line of trackpad movement, five for a wheel's notch ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **ghostel:** a trackpad scrolls a terminal's program at the pace of the fingers ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **ghostel:** tell only the selected terminal of a focus-in ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **solaire:** a tinted buffer keeps its own font ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+* **term:** tmuxel's tab glyph and chat bar wait for a tmuxel that has them ([fb51838](https://github.com/chiply/.zetta.d/commit/fb51838ca39c740e75e10a8d71ee9e4221c28e65))
+
 ## [0.2.16](https://github.com/chiply/.zetta.d/compare/v0.2.15...v0.2.16) (2026-12-22)
 
 

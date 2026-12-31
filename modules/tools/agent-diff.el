@@ -276,6 +276,10 @@ It has five rows where that has two, and a sidebar's width."
 (defvar tmuxel-sidebar--snap)
 (defvar tmuxel-sidebar-mode-map)
 (declare-function tmuxel-pane-id "tmuxel-tmux")
+(declare-function tmuxel-pane-agent "tmuxel-tmux")
+(declare-function tmuxel-snapshot "tmuxel-tmux")
+(declare-function tmuxel-action-open "tmuxel-actions")
+(declare-function tmuxel-actions-add "tmuxel-actions")
 (declare-function tmuxel-pane-path "tmuxel-tmux")
 (declare-function tmuxel-snapshot-panes "tmuxel-tmux")
 (declare-function agent-diff-pane-totals "agent-diff")
@@ -421,104 +425,68 @@ For `tmuxel-sidebar-link-functions'."
 
 (declare-function agent-diff-agent-buffer "agent-diff")
 
-(defun zetta-agent-diff-sidebar-open ()
-  "Open the diff of the agent on this sidebar row, against its turn.
+(defun zetta-agent-diff-open-pane (pane)
+  "Open the diff of the agent in tmux PANE, against its turn.
 One for each repository it changed, as tabs of the one window, the one
 it began in first.  For an agent that has edited nothing, the diff of
 its pane's repository."
+  (require 'agent-diff)
+  (let* ((id (tmuxel-pane-id pane))
+         (totals (agent-diff-pane-totals id)))
+    (if totals
+        (let ((sid (plist-get totals :sid)))
+          (agent-diff-show-agent (plist-get totals :root) sid 'turn)
+          ;; The other repositories it changed, as tabs beside it.
+          (let ((first (agent-diff-buffer (plist-get totals :root))))
+            (zetta-agent-diff--tabs
+             (get-buffer-window first)
+             (cons first (zetta-agent-diff--agent-buffers id sid)))))
+      (unless (tmuxel-pane-path pane)
+        (user-error "No directory known for this pane"))
+      (agent-diff (tmuxel-pane-path pane)))))
+
+(defun zetta-agent-diff-sidebar-open ()
+  "Open the diff of the agent on this sidebar row, against its turn.
+See `zetta-agent-diff-open-pane'."
   (interactive)
   (require 'agent-diff)
-  (let* ((id (get-text-property (point) 'tmuxel-target))
-         (totals (and id (agent-diff-pane-totals id))))
-    (cond
-     (totals
-      (let ((sid (plist-get totals :sid)))
-        (agent-diff-show-agent (plist-get totals :root) sid 'turn)
-        ;; The other repositories it changed, as tabs beside it.
-        (let ((first (agent-diff-buffer (plist-get totals :root))))
-          (zetta-agent-diff--tabs
-           (get-buffer-window first)
-           (cons first (zetta-agent-diff--agent-buffers id sid))))))
-     ((and id (string-prefix-p "%" id))
-      (let ((pane (seq-find (lambda (p) (equal (tmuxel-pane-id p) id))
-                            (tmuxel-snapshot-panes tmuxel-sidebar--snap))))
-        (unless (and pane (tmuxel-pane-path pane))
-          (user-error "No directory known for this pane"))
-        (agent-diff (tmuxel-pane-path pane))))
-     (t (user-error "Not on a pane or an agent")))))
+  (zetta-agent-diff-open-pane
+   (or (zetta-agent-diff--row-pane) (user-error "Not on a pane or an agent"))))
 
-;;; The terminal and its diff together: C-RET in the sidebar
-
-(defvar agent-diff--pinned)
-(defvar agent-diff--baseline)
-(defvar agent-diff--root)
-(defvar tmuxel-sidebar-companion-function)
-(declare-function agent-diff "agent-diff")
-(declare-function agent-diff-buffer "agent-diff")
-(declare-function agent-diff-refresh "agent-diff")
-(declare-function agent-diff-root "agent-diff")
-(declare-function agent-diff-show-agent "agent-diff")
-(declare-function agent-diff--active "agent-diff")
-(declare-function tmuxel-sidebar-open "tmuxel-sidebar")
-(declare-function tmuxel-buffers "tmuxel-terminal")
-(declare-function tmuxel-settle "tmuxel-terminal")
-(defvar tmuxel-settle-time)
-(declare-function tmuxel--window-of "tmuxel-terminal")
-(declare-function tmuxel-pane-active "tmuxel-tmux")
-(declare-function tmuxel-snapshot-window-panes "tmuxel-tmux")
-(declare-function tmuxel-window-id "tmuxel-tmux")
-(declare-function tmuxel-window-session-id "tmuxel-tmux")
-
-(defvar zetta-agent-diff-display-action
-  '((display-buffer-reuse-window
-     display-buffer-reuse-mode-window
-     display-buffer-in-side-window)
-    (mode . agent-diff-mode)
-    (side . right)
-    (slot . 0)
-    (window-width . 58)
-    (preserve-size . (t . nil))
-    (window-parameters . ((no-delete-other-windows . t))))
-  "How `zetta-tmuxel-open-with-diff' shows a diff.
-In the window that already shows one, if any, so going from agent to
-agent swaps the diff in place; else in a sidebar on the right.")
-
-(defvar-local zetta-agent-diff--opened-for nil
-  "What this diff was opened for from the sidebar: (PANE-ID . SID).
-SID is the agent it was pinned to, or nil.  It counts only while the
-diff is still pinned to SID: after picking another agent in the diff,
-it is that agent's.")
-
-;; The mode starts once per buffer, so this is the size a diff opens at
-;; the first time; showing it again keeps the size you gave it.
 (defun zetta-agent-diff--initial-scale ()
   "Start a diff two text sizes down, to fit a sidebar."
   (text-scale-set -2))
 (add-hook 'agent-diff-mode-hook #'zetta-agent-diff--initial-scale)
 
+(defun zetta-agent-diff--target-pane (target snap)
+  "Return the `tmuxel-pane' tmux TARGET stands for in SNAP, or nil.
+A pane itself; for a window or session, its agent's pane, else its
+active one."
+  (cond
+   ((null target) nil)
+   ((string-prefix-p "%" target)
+    (seq-find (lambda (p) (equal (tmuxel-pane-id p) target))
+              (tmuxel-snapshot-panes snap)))
+   (t (when-let* ((window (car (tmuxel--window-of target snap)))
+                  (panes (tmuxel-snapshot-window-panes
+                          snap (tmuxel-window-session-id window)
+                          (tmuxel-window-id window))))
+        (or (seq-find (lambda (p) (agent-diff-pane-totals (tmuxel-pane-id p))) panes)
+            (seq-find #'tmuxel-pane-agent panes)
+            (seq-find #'tmuxel-pane-active panes)
+            (car panes))))))
+
 (defun zetta-agent-diff--row-pane ()
   "Return the `tmuxel-pane' of the sidebar row at point, or nil.
 For a window or session, its agent's pane, else its active one; for a
 subagent or background command, the pane of the agent it is under."
-  (let ((target (get-text-property (point) 'tmuxel-target))
-        (snap tmuxel-sidebar--snap))
+  (let ((target (get-text-property (point) 'tmuxel-target)))
     (when (and target (string-prefix-p "task:" target))
       (save-excursion
         (while (and (string-prefix-p "task:" (or target "task:"))
                     (zerop (forward-line -1)))
           (setq target (get-text-property (point) 'tmuxel-target)))))
-    (cond
-     ((null target) nil)
-     ((string-prefix-p "%" target)
-      (seq-find (lambda (p) (equal (tmuxel-pane-id p) target))
-                (tmuxel-snapshot-panes snap)))
-     (t (when-let* ((window (car (tmuxel--window-of target snap)))
-                    (panes (tmuxel-snapshot-window-panes
-                            snap (tmuxel-window-session-id window)
-                            (tmuxel-window-id window))))
-          (or (seq-find (lambda (p) (agent-diff-pane-totals (tmuxel-pane-id p))) panes)
-              (seq-find #'tmuxel-pane-active panes)
-              (car panes)))))))
+    (zetta-agent-diff--target-pane target tmuxel-sidebar--snap)))
 
 (defun zetta-agent-diff--tabs (window buffers)
   "Make BUFFERS the tabs of diff WINDOW, after the buffer it shows.
@@ -588,26 +556,24 @@ left it."
     (zetta-agent-diff--tabs (get-buffer-window buffer)
                             (cons buffer (zetta-agent-diff--agent-buffers id sid)))))
 
-(defun zetta-tmuxel-open-with-diff ()
-  "Open the sidebar row at point, and its diff in a sidebar on the right.
-You end up in the terminal, as with RET."
-  (interactive)
+(defun zetta-agent-diff--open-with-diff (pane open)
+  "Call OPEN, which opens a terminal, then show PANE's diff beside it.
+You end up in the terminal."
   (require 'agent-diff)
-  (let ((pane (zetta-agent-diff--row-pane))
-        (terminals (tmuxel-buffers))
+  (let ((terminals (tmuxel-buffers))
         (windows (length (window-list)))
         ;; Both at once: nothing is drawn until the diff is there and the
         ;; terminal has its final, narrower size.
         (inhibit-redisplay t))
     (let ((tmuxel-settle-time nil))
-      (tmuxel-sidebar-open))
+      (funcall open))
     (let ((terminal (selected-window)))
       (unwind-protect
           ;; No diff to show is no reason to lose the terminal.
           (condition-case err
               (if pane
                   (zetta-agent-diff--show-beside pane)
-                (message "No pane on this row to diff"))
+                (message "No pane here to diff"))
             (user-error (message "%s" (error-message-string err))))
         ;; Recorded, so the terminal is the window you were last in.
         (when (window-live-p terminal)
@@ -617,6 +583,29 @@ You end up in the terminal, as with RET."
                      (or (not (memq (window-buffer) terminals))
                          (/= windows (length (window-list)))))
             (tmuxel-settle (window-buffer))))))))
+
+(defun zetta-tmuxel-open-with-diff ()
+  "Open the sidebar row at point, and its diff in a sidebar on the right.
+You end up in the terminal, as with RET."
+  (interactive)
+  (require 'agent-diff)
+  (zetta-agent-diff--open-with-diff (zetta-agent-diff--row-pane) #'tmuxel-sidebar-open))
+
+;;;; The same, as actions on any tmux target: Embark's and the menu's
+
+(defun zetta-tmuxel-action-diff (target)
+  "Open the diff of the agent in tmux TARGET, or of its repository."
+  (require 'agent-diff)
+  (zetta-agent-diff-open-pane
+   (or (zetta-agent-diff--target-pane target (tmuxel-snapshot))
+       (user-error "No pane in %s" target))))
+
+(defun zetta-tmuxel-action-open-with-diff (target)
+  "Open tmux TARGET, and its diff in a sidebar on the right."
+  (require 'agent-diff)
+  (zetta-agent-diff--open-with-diff
+   (zetta-agent-diff--target-pane target (tmuxel-snapshot))
+   (lambda () (tmuxel-action-open target))))
 
 (defun zetta-agent-diff--on-screen-p (pane)
   "Return non-nil when a diff on screen is the one of tmux PANE.
@@ -642,6 +631,16 @@ For `tmuxel-sidebar-companion-function'."
                          (string-prefix-p agent-diff--root
                                           (file-name-as-directory path)))))))))
      (buffer-list))))
+
+;; The sidebar's = and C-RET, on any window or pane: in Embark (consult's
+;; tmux prompts) and in the action menu (the sidebar's ".").
+(with-eval-after-load 'tmuxel-actions
+  (when (fboundp 'tmuxel-actions-add)
+    (tmuxel-actions-add
+     '((window "=" zetta-tmuxel-action-diff "agent diff")
+       (pane "=" zetta-tmuxel-action-diff "agent diff")
+       (window "C-<return>" zetta-tmuxel-action-open-with-diff "open with diff")
+       (pane "C-<return>" zetta-tmuxel-action-open-with-diff "open with diff")))))
 
 (with-eval-after-load 'tmuxel-sidebar
   (add-hook 'tmuxel-sidebar-agent-functions #'zetta-agent-diff--sidebar-totals)

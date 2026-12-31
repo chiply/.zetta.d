@@ -795,6 +795,21 @@ so, and the preview is the project's file; nothing starts before RET."
 
 ;;; One agent in a panel, drawn with vui
 
+(declare-function agent-panel-show "agent-panel")
+
+(defun zetta-tmuxel-action-panel (target)
+  "Show the panel of the agent in tmux TARGET, a window or pane."
+  (require 'agent-panel)
+  (let* ((snap (tmuxel-snapshot))
+         (panes (if (string-prefix-p "%" target)
+                    (seq-filter (lambda (p) (equal (tmuxel-pane-id p) target))
+                                (tmuxel-snapshot-panes snap))
+                  (when-let* ((w (car (tmuxel--window-of target snap))))
+                    (tmuxel-snapshot-window-panes snap (tmuxel-window-session-id w)
+                                                  (tmuxel-window-id w))))))
+    (agent-panel-show (or (seq-find #'tmuxel-pane-agent panes)
+                          (user-error "No agent in %s" (tmuxel--label target))))))
+
 (declare-function zetta-agent-diff--show-beside "agent-diff")
 (declare-function zetta-agent-diff-diagnostics "agent-diff")
 
@@ -805,6 +820,11 @@ so, and the preview is the project's file; nothing starts before RET."
   :init
   (with-eval-after-load 'tmuxel
     (keymap-set tmuxel-command-map "I" #'agent-panel))
+  ;; The sidebar's I, on any window or pane: in Embark and the menu.
+  (with-eval-after-load 'tmuxel-actions
+    (when (fboundp 'tmuxel-actions-add)
+      (tmuxel-actions-add '((window "I" zetta-tmuxel-action-panel "agent panel")
+                            (pane "I" zetta-tmuxel-action-panel "agent panel")))))
   (with-eval-after-load 'tmuxel-sidebar
     (keymap-set tmuxel-sidebar-mode-map "I" #'agent-panel-at-point)
     (with-eval-after-load 'evil

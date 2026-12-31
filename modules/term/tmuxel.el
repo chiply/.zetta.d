@@ -96,6 +96,28 @@
     (panes nerd-icons-mdicon "nf-md-view_split_vertical"))
   "Icons of tmuxel's states, fold markers and counts: (KIND FUNCTION NAME).")
 
+(declare-function tmuxel-companion-exact-text "tmuxel-companion" (beg end &optional loose))
+(declare-function ghostel-copy-mode-exit "ghostel")
+(defvar tmuxel--home)
+
+(defun zetta-tmuxel--exact-copy (copy)
+  "Copy the region as the agent of this tmuxel buffer wrote it, else by COPY.
+Around `ghostel-copy-mode-copy': on screen, a line the agent's program
+wrapped and a line break look alike; its transcript tells them apart
+\(see `tmuxel-companion-exact-text').  Not found there, ghostel copies it."
+  (let ((found (and (use-region-p) (bound-and-true-p tmuxel--home)
+                    (fboundp 'tmuxel-companion-exact-text)
+                    (ignore-errors (tmuxel-companion-exact-text
+                                    (region-beginning) (region-end))))))
+    (if (not (cdr found))
+        (funcall copy)
+      (kill-new (car found))
+      (message "Copied, as the agent wrote it")
+      (ghostel-copy-mode-exit))))
+
+(with-eval-after-load 'ghostel
+  (advice-add 'ghostel-copy-mode-copy :around #'zetta-tmuxel--exact-copy))
+
 (defun zetta-tmuxel--icon (fn name &optional face)
   "Return the glyph nerd-icons FN has for NAME, in FACE and no font.
 Without a family of its own the sidebar's font draws it, on its grid
@@ -798,6 +820,9 @@ so, and the preview is the project's file; nothing starts before RET."
       "x" #'tmuxel-sidebar-send
       "v" #'tmuxel-sidebar-capture
       "R" #'tmuxel-sidebar-respawn
+      ;; Your own terminals beside the agent at point.
+      "t" #'tmuxel-sidebar-new-terminal
+      "T" #'tmuxel-sidebar-terminals
       "?" #'tmuxel-sidebar-help
       "q" #'quit-window))
   (with-eval-after-load 'project

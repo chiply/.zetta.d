@@ -330,6 +330,8 @@ Summed over the repositories it changed; the tooltip has each."
                      (concat " in " (string-join (zetta-agent-diff--repo-names all) ", "))
                    ""))
          'face 'tmuxel-sidebar-detail
+         ;; Marked so while the diff is on screen (no bars in zetta).
+         'tmuxel-companion-part t
          'help-echo
          (concat "Lines this agent changed this turn; Σ: this session"
                  (and (cdr all)

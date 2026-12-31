@@ -197,84 +197,15 @@ a second icon in front of that would only repeat it."
       (_ (when-let* ((entry (assq kind zetta-tmuxel-kind-icons)))
            (zetta-tmuxel--icon (nth 1 entry) (nth 2 entry)))))))
 
-;;; What is on screen: bars in the svg-margin gutter
+;;; What is on screen: faces, not bars
 
-;; tmuxel can draw these in its first columns itself; here they go where
-;; the other line markers are, left of the line numbers, and the text
-;; gets the columns back.  tmuxel marks the rows and says when it has
-;; redrawn (`tmuxel-shown', `tmuxel-companion', `tmuxel-sidebar-redraw-hook').
+;; Without its bars, tmuxel says it in faces: the name of the terminal you
+;; are in sits on a band, those of terminals on screen on a fainter one;
+;; an agent's diff totals are underlined while its diff is on screen, and
+;; its summary while its live chat is (`zetta-tmuxel-style').
 
 (defvar tmuxel-sidebar-bars)
-(defvar svg-margin--providers)
-(defvar svg-margin-min-left-columns)
-(defvar svg-margin-min-right-columns)
-(declare-function svg-margin-mode "svg-margin")
-(declare-function svg-margin--text-scale "svg-margin")
-(declare-function svg-rectangle "svg")
-
-(defun zetta-tmuxel--margin-bar (share)
-  "Return a drawer of a bar that fills SHARE of its cell's width.
-It is as tall as the line, so the bars of one row's lines join up."
-  (lambda (svg x y w h color)
-    (svg-rectangle svg x y (max 1 (round (* w share))) h :fill color)))
-
-(defun zetta-tmuxel-margin-bars (buffer)
-  "Bars at the lines of sidebar BUFFER whose buffers are on screen.
-The outer column is the terminal's, wide for the one you are in and thin
-for the others; the middle one is its live chat's (`, T O'), and the
-inner one its agent-diff's."
-  (with-current-buffer buffer
-    (let ((terminal (face-foreground 'tmuxel-sidebar-shown nil 'default))
-          ;; An older tmuxel has no chat face, and marks no chat rows.
-          (chat (and (facep 'tmuxel-sidebar-chat)
-                     (face-foreground 'tmuxel-sidebar-chat nil 'default)))
-          (diff (face-foreground 'tmuxel-sidebar-companion nil 'default))
-          out)
-      (save-excursion
-        (goto-char (point-min))
-        (while (not (eobp))
-          (when-let* ((shown (get-text-property (point) 'tmuxel-shown)))
-            (push (list :pos (point) :column 2 :color terminal
-                        :draw (zetta-tmuxel--margin-bar (if (eq shown 'selected) 0.6 0.25))
-                        :help (if (eq shown 'selected) "The terminal you are in"
-                                "Terminal on screen"))
-                  out))
-          (when (get-text-property (point) 'tmuxel-chat)
-            (push (list :pos (point) :column 1 :color chat
-                        :draw (zetta-tmuxel--margin-bar 0.6)
-                        :help "Its live chat is on screen")
-                  out))
-          (when (get-text-property (point) 'tmuxel-companion)
-            (push (list :pos (point) :column 0 :color diff
-                        :draw (zetta-tmuxel--margin-bar 0.6)
-                        :help "Its diff is on screen")
-                  out))
-          (forward-line 1)))
-      out)))
-
-(defun zetta-tmuxel--margin-draw ()
-  "Draw the sidebar's gutter now.
-svg-margin would by itself, a moment after the text: the bars would blink
-at every tick of an agent's clock."
-  (when (bound-and-true-p svg-margin-mode)
-    (svg-margin--text-scale)))
-
-(defun zetta-tmuxel-margin-setup ()
-  "Show what is on screen in the gutter of this sidebar, not in its text.
-Where svg-margin cannot draw, in a terminal, tmuxel's own bars stay."
-  (let ((gutter (and (fboundp 'svg-margin-mode) (display-graphic-p))))
-    (setq tmuxel-sidebar-bars (not gutter))
-    (when gutter
-      ;; Only these: the providers for files (long lines, trailing
-      ;; whitespace, the symbol at point) have no business here.
-      (setq-local svg-margin--providers
-                  (list (list 'tmuxel :fn #'zetta-tmuxel-margin-bars :side 'left))
-                  ;; All three columns always, so that nothing moves
-                  ;; sideways when a chat or a diff opens.
-                  svg-margin-min-left-columns 3
-                  svg-margin-min-right-columns 0)
-      (add-hook 'tmuxel-sidebar-redraw-hook #'zetta-tmuxel--margin-draw nil t)
-      (svg-margin-mode 1))))
+(setq tmuxel-sidebar-bars nil)
 
 ;;; Fonts: the sidebar is set in Monaspace
 
@@ -298,7 +229,14 @@ Where svg-margin cannot draw, in a terminal, tmuxel's own bars stay."
     (tmuxel-sidebar-subagent "Monaspace Radon NF")
     (tmuxel-sidebar-note "Monaspace Radon NF")
     (tmuxel-sidebar-number "Monaspace Krypton NF")
-    (tmuxel-sidebar-command "Monaspace Krypton NF"))
+    (tmuxel-sidebar-command "Monaspace Krypton NF")
+    ;; Under an agent, each kind in its own voice: your terminals plain,
+    ;; subagents handwritten, MCP servers mechanical.
+    (tmuxel-sidebar-terminal "Monaspace Neon NF")
+    (tmuxel-sidebar-terminal-kind "Monaspace Neon NF")
+    (tmuxel-sidebar-subagent-kind "Monaspace Radon NF")
+    (tmuxel-sidebar-mcp "Monaspace Krypton NF")
+    (tmuxel-sidebar-mcp-kind "Monaspace Krypton NF"))
   "Fonts of the tmuxel sidebar: (FACE FAMILY ATTRIBUTE VALUE ...).")
 
 (defvar zetta-tmuxel--fontset nil
@@ -356,9 +294,24 @@ few steps, the tree barely there."
     (set-face-attribute 'tmuxel-sidebar-link-waits nil :foreground brushup-fg-1 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-link-message nil :foreground brushup-fg-4 :inherit nil)
     (set-face-attribute 'tmuxel-sidebar-link-files nil :foreground brushup-fg-5 :inherit nil)
-    ;; The bars are images, with the old theme's colours in them.
-    (when-let* ((sidebar (get-buffer "*tmuxel-sidebar*")))
-      (with-current-buffer sidebar (zetta-tmuxel--margin-draw)))))
+    ;; What is on screen: the name of the terminal you are in on a band,
+    ;; others on screen on a fainter one; the diff and the live chat
+    ;; underline the text that stands for them.
+    (set-face-attribute 'tmuxel-sidebar-name-selected nil :inherit nil :underline nil
+                        :background brushup-bg-3 :foreground brushup-fg :extend nil)
+    (set-face-attribute 'tmuxel-sidebar-name-shown nil :inherit nil :underline nil
+                        :background brushup-bg-1)
+    (set-face-attribute 'tmuxel-sidebar-companion-shown nil :inherit nil
+                        :foreground brushup-fg-1 :underline t)
+    (set-face-attribute 'tmuxel-sidebar-chat-shown nil :inherit nil
+                        :foreground brushup-fg-1 :underline '(:style dashes))
+    ;; What is under an agent, by how much it is yours: your terminals in
+    ;; ink, its subagents back, its MCP servers furthest back.
+    (set-face-attribute 'tmuxel-sidebar-terminal nil :inherit nil
+                        :foreground brushup-fg-2 :weight 'bold)
+    (set-face-attribute 'tmuxel-sidebar-mcp nil :inherit nil
+                        :foreground brushup-fg-5 :weight 'normal)
+    (set-face-attribute 'tmuxel-sidebar-kind nil :inherit nil :foreground brushup-fg-5)))
 
 (defun zetta-tmuxel--completion-icon (cand)
   "The icon of tmuxel candidate CAND and a space, for completion UIs."
@@ -745,7 +698,6 @@ so, and the preview is the project's file; nothing starts before RET."
   ;; than Terminus, and this gives it as many columns as Terminus has at
   ;; one.  The mode starts once per buffer, so a size you pick yourself
   ;; survives closing it.
-  (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-margin-setup)
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-line-number-font)
   (add-hook 'tmuxel-sidebar-mode-hook #'zetta-tmuxel-masthead-setup)
   (add-hook 'tmuxel-reconcile-functions #'zetta-tmuxel--masthead-refresh 90)

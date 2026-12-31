@@ -686,6 +686,10 @@ so, and the preview is the project's file; nothing starts before RET."
   (tmuxel-mode 1)
   (keymap-set tmuxel-command-map "i" #'zetta-tmuxinator)
   (keymap-set tmuxel-command-map "d" #'zetta-tmuxel-tidy-prompt)
+  ;; , T h: less around a pane (h both, t tmux's bar, s the shell's prompt).
+  (with-eval-after-load 'which-key
+    (when (boundp 'tmuxel-hud-map)
+      (which-key-add-keymap-based-replacements tmuxel-command-map "h" "heads-up display")))
   (with-eval-after-load 'org-remark
     (advice-add 'org-remark-highlight-mark :after #'tmuxel-org-note-on-highlight))
   (add-hook 'tmuxel-icon-functions #'zetta-tmuxel-icon)

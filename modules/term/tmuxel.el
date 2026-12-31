@@ -163,6 +163,13 @@ a second icon in front of that would only repeat it."
                (zetta-tmuxel--program-icon (tmuxel-pane-command object))))
       ('task (pcase (plist-get object :kind)
                ("agent" (zetta-tmuxel--icon 'nerd-icons-mdicon "nf-md-robot_outline" 'shadow))
+               ;; An MCP server: a plug for a process of the agent's own,
+               ;; a cloud for one it reaches over the network.
+               ("mcp" (zetta-tmuxel--icon 'nerd-icons-mdicon
+                                          (if (plist-get object :local)
+                                              "nf-md-power_plug_outline"
+                                            "nf-md-cloud_outline")
+                                          'shadow))
                (_ (zetta-tmuxel--icon 'nerd-icons-mdicon "nf-md-console_line" 'shadow))))
       (_ (when-let* ((entry (assq kind zetta-tmuxel-kind-icons)))
            (zetta-tmuxel--icon (nth 1 entry) (nth 2 entry)))))))

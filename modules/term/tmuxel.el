@@ -87,6 +87,7 @@
     (activity nerd-icons-mdicon "nf-md-circle_medium")
     (idle nerd-icons-mdicon "nf-md-checkbox_blank_circle_outline")
     (note nerd-icons-mdicon "nf-md-note_text_outline")
+    (left-off nerd-icons-mdicon "nf-md-bookmark_outline")
     (fold-open nerd-icons-codicon "nf-cod-chevron_down")
     (fold-closed nerd-icons-codicon "nf-cod-chevron_right")
     ;; Before their numbers in the tmux heading.
@@ -450,10 +451,14 @@ After the sidebar's own reconcile, which takes in the new snapshot."
 
 (defvar zetta-tmuxel--summary-system
   "You summarize one turn of a coding agent's work for its user, who runs \
-several agents and glances at a sidebar to tell them apart.  Reply with one \
-line of at most 12 words saying what the turn did or found, past tense, no \
-subject (\"Moved the lint check into a hook; 3 files\").  Name files or \
-features, not tools.  No quotes, no Markdown, no full stop."
+several agents and glances at a sidebar to tell them apart.  Reply with two \
+lines and nothing else.  Line 1: at most 12 words saying what the turn did \
+or found, past tense, no subject (\"Moved the lint check into a hook; 3 \
+files\").  Name files or features, not tools.  Line 2: where things stand \
+now, in 2 to 5 short words (30 characters at most), so the user can pick up \
+where the agent left off: what is pending, what it waits on the user for, or \
+the next step, never what was finished (\"waits on key choice\", \"tests \
+pass, not pushed\", \"next: sidebar wiring\").  No labels, quotes or Markdown, no full stops."
   "What the summary model is told.")
 
 (declare-function gptel-request "gptel")
@@ -471,7 +476,8 @@ features, not tools.  No quotes, no Markdown, no full stop."
 (defvar tmuxel-org--prompt-start)
 
 (defun zetta-tmuxel-summarize (turn callback)
-  "Have `zetta-tmuxel-summary-model' summarize TURN; give CALLBACK the line.
+  "Have `zetta-tmuxel-summary-model' summarize TURN; give CALLBACK the lines.
+The summary of the turn, and where the agent left off: one request.
 A failed request gives it nil, and says nothing: the sidebar goes on
 without a summary."
   (condition-case nil
@@ -490,7 +496,11 @@ without a summary."
                 (gptel-request turn
                   :system zetta-tmuxel--summary-system
                   :callback (lambda (response _info)
-                              (funcall callback (and (stringp response) response)))))))))
+                              ;; The first line is the summary, the second
+                              ;; where the agent left off.
+                              (let ((lines (and (stringp response)
+                                                (split-string response "\n" t "[ \t]+"))))
+                                (funcall callback (nth 0 lines) (nth 1 lines))))))))))
     (error (funcall callback nil))))
 
 (defvar zetta-tmuxel--tidy-directive
